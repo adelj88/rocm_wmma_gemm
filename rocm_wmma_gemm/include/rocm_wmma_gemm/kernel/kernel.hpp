@@ -40,11 +40,11 @@ namespace rocm_wmma_gemm
 template<int warps_m, int warps_n>
 struct wave_config_base
 {
-    static constexpr int total_warps = warps_m * warps_n; ///< Total number of warps per block.
+    static constexpr int total_warps = warps_m * warps_n;
 };
 
 /**
- * @brief Configuration struct for tuning AMD wave bounds `__launch_bounds__`.
+ * @brief Configuration struct for tuning AMD wave bounds.
  *
  * Provides minimum and maximum waves per execution unit to optimize register usage
  * and occupancy for the given matrix layouts.
@@ -72,26 +72,20 @@ struct wave_config<m_layout::row_major, m_layout::col_major, warps_m, warps_n>
 /**
  * @brief Core device function implementing the WMMA-based GEMM operation.
  *
- * This function computes a block of the output matrix C. It employs several advanced
- * optimizations for performance:
+ * This function computes a block of the output matrix C using the following optimizations:
  *
- * 1. **Software Pipelining (Double Buffering)**: It uses two buffers in shared memory (LDS)
- *    to overlap global memory loads with compute. While warps compute the outer product
- *    of the current tiles of A and B from LDS, memory instructions fetch the next tiles
- *    from global memory into registers, and then commit them to the alternate LDS buffer.
- *
- * 2. **Register Prefetching**: Data is staged in registers via `prefetch_fragment` before
- *    being committed to LDS. This creates a multi-stage pipeline (Global -> Registers -> LDS)
- *    that hides memory latency. `partial_prefetch` interleaves these loads with WMMA math.
- *
- * 3. **Warp Tiling**: Each thread block is divided into warps (`warps_m` x `warps_n`).
- *    Each warp computes a specific sub-tile of the block (`warp_tile_m` x `warp_tile_n`
- *    WMMA fragments). This hierarchy maximizes data reuse in LDS and registers.
- *
- * 4. **Chunked Epilogue**: After the main K-loop finishes, the accumulated C fragments
- *    residing in warp registers must be written to global memory. To ensure coalesced writes
- *    and avoid LDS bank conflicts, the fragments are first stored back to the LDS buffers
- *    in chunks, and then the entire thread block cooperatively writes those chunks to global memory.
+ * 1. Double Buffering (Software Pipelining): Overlaps global-to-register memory loads with
+ *    register-to-LDS and compute stages using two shared memory (LDS) buffers.
+ * 2. Multi-Stage Register Prefetching: Stages global loads in register fragments via
+ *    `prefetch_fragment` before committing to LDS, hiding instruction and global latency.
+ * 3. Hierarchical Warp Tiling: Subdivides the thread block into warps (mapped via warps_m x warps_n)
+ *    where each warp registers and computes a specific sub-tile of the block.
+ * 4. Dual K-Slices (Layout-Specific): For row-major A and col-major B layouts, traverses K-steps
+ *    in nested slices (snake pattern) to interleave LDS read latency directly behind WMMA math execution.
+ * 5. Chunked LDS-Buffered Epilogue: Buffer warp register C fragments back to LDS in structured
+ *    chunks for coalesced, conflict-free global writes.
+ * 6. Memory Load/Commit Interleaving: Interleaves global prefetching and LDS commits across
+ *    computation phases to optimize instruction-level parallelism (ILP).
  *
  * @tparam T Data type of output matrix C.
  * @tparam U Data type of input matrices A and B.
@@ -102,8 +96,10 @@ struct wave_config<m_layout::row_major, m_layout::col_major, warps_m, warps_n>
  * @tparam warps_n Number of warps mapped to the N dimension.
  * @tparam warp_tile_m Number of WMMA tiles per warp in the M dimension.
  * @tparam warp_tile_n Number of WMMA tiles per warp in the N dimension.
+ * @tparam k_slices Number of wmma_tile-sized K-slices packed into one block.
  * @tparam swizzle Swizzle size for the block mapping.
  * @tparam bits Vectorization bit width for memory loads.
+ * @tparam is_aligned True if the global matrix dimensions are strictly aligned to the load width.
  */
 template<class T,
          class U,
@@ -114,6 +110,7 @@ template<class T,
          int      warps_n,
          int      warp_tile_m,
          int      warp_tile_n,
+         int      k_slices,
          int      swizzle,
          int      bits,
          int      is_aligned>
@@ -122,33 +119,31 @@ __device__ __forceinline__ void gemm_impl(
 {
     static_assert(warps_m != 0 && warps_n != 0);
     static_assert((warp_tile_m * warp_tile_n) > 1);
+    static_assert(k_slices > 0);
 
-    // Conditional padding
     constexpr int padding_a = (LAYOUT_A == m_layout::row_major) ? 8 : 0;
     constexpr int padding_b = (LAYOUT_B == m_layout::col_major) ? 8 : 0;
 
     constexpr int block_m = warps_m * warp_tile_m * wmma_tile;
     constexpr int block_n = warps_n * warp_tile_n * wmma_tile;
-    constexpr int block_k = wmma_tile;
 
+    // Number of wmma_tile-sized K-slices packed into one block along the contraction
+    // dimension. Packing multiple slices lets their LDS reads interleave behind WMMA
+    // math and widens each global K-burst; block_k is derived from it.
+    constexpr int block_k  = k_slices * wmma_tile;
     constexpr int stride_a = block_k + padding_a;
     constexpr int stride_b = block_k + padding_b;
-
-    // Shared memory size with padding
     constexpr int lds_size = (block_m * stride_a) + (stride_b * block_n);
 
-    // Calculate grid dimensions
     const int grid_m  = (M + block_m - 1) / block_m;
     const int grid_n  = (N + block_n - 1) / block_n;
     const int tile_id = blockIdx.x;
 
     using mapper = tile_mapper<block_m, block_n, LAYOUT_A, LAYOUT_B, swizzle>;
 
-    // Get block coordinates
     int block_row, block_col;
     mapper().map_tile(tile_id, grid_m, grid_n, &block_row, &block_col);
 
-    // 2x LDS always — used for both compute/next buffering and output epilogue
     __shared__ U lds_mem[2 * lds_size];
 
     U* a_tiles_0 = lds_mem;
@@ -156,7 +151,6 @@ __device__ __forceinline__ void gemm_impl(
     U* b_tiles_0 = lds_mem + (block_m * stride_a);
     U* b_tiles_1 = lds_mem + lds_size + (block_m * stride_a);
 
-    // Each block is launched with a one-dimensional thread block.
     constexpr int full_block = warp_size * warps_m * warps_n;
     constexpr int half_block = full_block / 2;
     const int     tid        = threadIdx.x;
@@ -169,49 +163,63 @@ __device__ __forceinline__ void gemm_impl(
     const U* A_base = A + block_row * ((LAYOUT_A == m_layout::col_major) ? 1 : K);
     const U* B_base = B + block_col * ((LAYOUT_B == m_layout::col_major) ? K : 1);
 
-    // Compute warp ID from the 1D thread index.
     const int warp_id  = tid / warp_size;
     const int warp_row = warp_id / warps_n;
     const int warp_col = warp_id % warps_n;
 
     constexpr int half_warp    = warp_size / 2;
-    const int     lane_id      = (tid % warp_size);
+    const int     lane_id      = tid % warp_size;
     const int     half_warp_id = lane_id / half_warp;
     const int     half_lane    = tid % half_warp;
 
-    // Determine the base offsets for this warp's set of WMMA tiles.
     const int warp_m_base = warp_row * warp_tile_m * wmma_tile;
     const int warp_n_base = warp_col * warp_tile_n * wmma_tile;
 
-    // Declare fragment storage.
+    constexpr int a_frag_size = k_slices * warp_tile_m;
+    constexpr int b_frag_size = k_slices * warp_tile_n;
+
     fragment<T, wmma_tile> c_frags[warp_tile_m][warp_tile_n];
-    fragment<U, wmma_tile> a_frag[warp_tile_m];
-    fragment<U, wmma_tile> b_frag[warp_tile_n];
+    fragment<U, wmma_tile> a_frag[a_frag_size];
+    fragment<U, wmma_tile> b_frag[b_frag_size];
 
-    // Prefetch fragments — registers stage global loads before commit to LDS
-    prefetch_fragment<LAYOUT_A, bits, full_block, block_m, block_k, padding_a, U> regs_a;
-    prefetch_fragment<LAYOUT_B, bits, full_block, block_k, block_n, padding_b, U> regs_b;
+    const int lead_a = (LAYOUT_A == m_layout::col_major) ? M : K;
+    const int lead_b = (LAYOUT_B == m_layout::col_major) ? K : N;
 
-    // Base pointers for the current A and B tiles.
+    // Constructor builds the SRD once from the matrix base + allocation size.
+    // All prefetch/partial_prefetch calls reuse it with no per-call overhead.
+    prefetch_fragment<LAYOUT_A, bits, full_block, block_m, block_k, padding_a, U> regs_a(
+        A,
+        static_cast<unsigned>(M) * static_cast<unsigned>(K));
+    prefetch_fragment<LAYOUT_B, bits, full_block, block_k, block_n, padding_b, U> regs_b(
+        B,
+        static_cast<unsigned>(K) * static_cast<unsigned>(N));
+
     const U* A_tile_ptr = A_base;
     const U* B_tile_ptr = B_base;
 
     const int global_mult_A = block_k * ((LAYOUT_A == m_layout::col_major) ? M : 1);
     const int global_mult_B = block_k * ((LAYOUT_B == m_layout::col_major) ? 1 : N);
 
-    // Fragment multipliers
-    constexpr int frag_mult_A = (LAYOUT_A == m_layout::col_major) ? 1 : stride_a;
-    constexpr int frag_mult_B = (LAYOUT_B == m_layout::col_major) ? stride_b : 1;
-
+    constexpr int frag_mult_A   = (LAYOUT_A == m_layout::col_major) ? 1 : stride_a;
+    constexpr int frag_mult_B   = (LAYOUT_B == m_layout::col_major) ? stride_b : 1;
     constexpr int frag_offset_A = wmma_tile * frag_mult_A;
     constexpr int frag_offset_B = wmma_tile * frag_mult_B;
 
     const int warp_offset_A = (warp_m_base + half_lane) * frag_mult_A;
     const int warp_offset_B = (warp_n_base + half_lane) * frag_mult_B;
 
-    // Initial load into current LDS buffer
-    regs_a.prefetch(A_tile_ptr, M, K, tid);
-    regs_b.prefetch(B_tile_ptr, K, N, tid);
+    // LDS stride between consecutive K-slices (from prefetch_fragment::commit layout):
+    //   row-major A: m*stride_a + k  => 1
+    //   col-major A: k*block_m  + m  => block_m
+    //   col-major B: n*stride_b + k  => 1
+    //   row-major B: k*block_n  + n  => block_n
+    constexpr int slice_stride_A
+        = (LAYOUT_A == m_layout::row_major) ? wmma_tile : wmma_tile * block_m;
+    constexpr int slice_stride_B
+        = (LAYOUT_B == m_layout::col_major) ? wmma_tile : wmma_tile * block_n;
+
+    regs_a.prefetch(A_tile_ptr, lead_a, tid);
+    regs_b.prefetch(B_tile_ptr, lead_b, tid);
     regs_a.commit(a_tiles_0, tid);
     regs_b.commit(b_tiles_0, tid);
     __syncthreads();
@@ -222,11 +230,18 @@ __device__ __forceinline__ void gemm_impl(
     U* next_b    = b_tiles_1;
 
     constexpr bool   warp_m_is_major = warp_tile_m >= warp_tile_n;
-    constexpr size_t warp_outer_max  = warp_m_is_major ? warp_tile_m : warp_tile_n;
     constexpr size_t warp_inner_max  = warp_m_is_major ? warp_tile_n : warp_tile_m;
-    constexpr size_t num_combos      = warp_outer_max * warp_inner_max;
-    constexpr size_t num_slices      = num_combos / 2;
+    // Slice-packing layouts scale the outer dimension by k_slices so every slice is
+    // traversed as one contiguous snake. Single-slice keeps the original outer extent.
+    constexpr size_t warp_outer_max
+        = k_slices * static_cast<size_t>(warp_m_is_major ? warp_tile_m : warp_tile_n);
+    constexpr size_t total_combos = warp_outer_max * warp_inner_max;
+    // The prefetch of the next tile is split across the fold, alternating A and B every
+    // other iteration, so each matrix is staged in total_combos / 2 chunks.
+    constexpr size_t prefetch_steps = total_combos / 2;
 
+    // get_wm/get_wn produce indices spanning all k_slices in one contiguous snake:
+    // the outer index runs 0..k_slices*wt-1, the inner 0..wt-1 (or vice versa).
     constexpr auto get_wm = [](size_t i) constexpr -> size_t
     {
         size_t w_o   = i / warp_inner_max;
@@ -243,40 +258,39 @@ __device__ __forceinline__ void gemm_impl(
         return warp_m_is_major ? w_i_s : w_o;
     };
 
-    // Main loop over k-dimension
-    for(int k_tile = 0; k_tile < K - block_k; k_tile += block_k)
+    auto run_fold
+        = [&]<bool do_prefetch>(const U* ca0, const U* cb0, const U* next_A, const U* next_B)
     {
-        const U* curr_a = current_a + warp_offset_A;
-        const U* curr_b = current_b + warp_offset_B;
-
-        const U* next_A = A_tile_ptr + global_mult_A;
-        const U* next_B = B_tile_ptr + global_mult_B;
-
-        auto load_a_frag = [&]<size_t idx>()
-        {
-            load_matrix<m_input::matrix_a, LAYOUT_A>(a_frag[idx],
-                                                     curr_a + idx * frag_offset_A,
-                                                     block_m,
-                                                     stride_a);
-        };
-
-        auto load_b_frag = [&]<size_t idx>()
-        {
-            load_matrix<m_input::matrix_b, LAYOUT_B>(b_frag[idx],
-                                                     curr_b + idx * frag_offset_B,
-                                                     stride_b,
-                                                     block_n);
-        };
+        // Returns the LDS pointer for fragment index WM/WN in the flat array. The high
+        // part of the index selects the K-slice (WM / warp_tile_m) and the low part the
+        // fragment within that slice. The index is a template parameter so the slice and
+        // fragment offsets are guaranteed to constant-fold to a single immediate.
+        auto a_ptr = [&]<size_t WM>() constexpr -> const U*
+        { return ca0 + (WM / warp_tile_m) * slice_stride_A + (WM % warp_tile_m) * frag_offset_A; };
+        auto b_ptr = [&]<size_t WN>() constexpr -> const U*
+        { return cb0 + (WN / warp_tile_n) * slice_stride_B + (WN % warp_tile_n) * frag_offset_B; };
 
         if constexpr(warp_m_is_major)
         {
-            load_a_frag.template operator()<0>();
-            load_b_frag.template operator()<0>();
+            load_matrix<m_input::matrix_a, LAYOUT_A>(a_frag[0],
+                                                     a_ptr.template operator()<0>(),
+                                                     block_m,
+                                                     stride_a);
+            load_matrix<m_input::matrix_b, LAYOUT_B>(b_frag[0],
+                                                     b_ptr.template operator()<0>(),
+                                                     stride_b,
+                                                     block_n);
         }
         else
         {
-            load_b_frag.template operator()<0>();
-            load_a_frag.template operator()<0>();
+            load_matrix<m_input::matrix_b, LAYOUT_B>(b_frag[0],
+                                                     b_ptr.template operator()<0>(),
+                                                     stride_b,
+                                                     block_n);
+            load_matrix<m_input::matrix_a, LAYOUT_A>(a_frag[0],
+                                                     a_ptr.template operator()<0>(),
+                                                     block_m,
+                                                     stride_a);
         }
 
         [&]<size_t... i>(std::index_sequence<i...>)
@@ -288,56 +302,98 @@ __device__ __forceinline__ void gemm_impl(
                     constexpr size_t wn = get_wn(i);
 
                     constexpr size_t next_i = i + 1;
-                    if constexpr(next_i < num_combos)
+                    if constexpr(next_i < total_combos)
                     {
                         constexpr size_t next_wm = get_wm(next_i);
                         constexpr size_t next_wn = get_wn(next_i);
-
                         if constexpr(warp_m_is_major)
                         {
                             if constexpr(next_wm != wm)
                             {
-                                load_a_frag.template operator()<next_wm>();
+                                load_matrix<m_input::matrix_a, LAYOUT_A>(
+                                    a_frag[next_wm],
+                                    a_ptr.template operator()<next_wm>(),
+                                    block_m,
+                                    stride_a);
                             }
-                            if constexpr(next_wn != wn && next_wm == 0)
+                            // B changes every time wm wraps to a new outer row (including slice boundary)
+                            if constexpr(next_wm % warp_tile_m == 0)
                             {
-                                load_b_frag.template operator()<next_wn>();
+                                constexpr size_t b_idx
+                                    = next_wn + (next_wm / warp_tile_m) * warp_tile_n;
+                                load_matrix<m_input::matrix_b, LAYOUT_B>(
+                                    b_frag[b_idx],
+                                    b_ptr.template operator()<b_idx>(),
+                                    stride_b,
+                                    block_n);
                             }
                         }
                         else
                         {
                             if constexpr(next_wn != wn)
                             {
-                                load_b_frag.template operator()<next_wn>();
+                                load_matrix<m_input::matrix_b, LAYOUT_B>(
+                                    b_frag[next_wn],
+                                    b_ptr.template operator()<next_wn>(),
+                                    stride_b,
+                                    block_n);
                             }
-                            if constexpr(next_wm != wm && next_wn == 0)
+                            if constexpr(next_wn % warp_tile_n == 0)
                             {
-                                load_a_frag.template operator()<next_wm>();
+                                constexpr size_t a_idx
+                                    = next_wm + (next_wn / warp_tile_n) * warp_tile_m;
+                                load_matrix<m_input::matrix_a, LAYOUT_A>(
+                                    a_frag[a_idx],
+                                    a_ptr.template operator()<a_idx>(),
+                                    block_m,
+                                    stride_a);
                             }
                         }
                     }
 
-                    constexpr size_t slice = i / 2;
-                    if constexpr((i % 2) == 0)
+                    if constexpr(do_prefetch)
                     {
-                        // Even iterations: prefetch A
-                        regs_a.template partial_prefetch<slice, num_slices>(next_A, M, K, tid);
-                    }
-                    else
-                    {
-                        // Odd iterations: prefetch B
-                        regs_b.template partial_prefetch<slice, num_slices>(next_B, K, N, tid);
+                        constexpr size_t step = i / 2;
+                        if constexpr((i % 2) == 0)
+                        {
+                            regs_a.template partial_prefetch<step, prefetch_steps>(next_A,
+                                                                                   lead_a,
+                                                                                   tid);
+                        }
+                        else
+                        {
+                            regs_b.template partial_prefetch<step, prefetch_steps>(next_B,
+                                                                                   lead_b,
+                                                                                   tid);
+                        }
                     }
 
-                    wmma(a_frag[wm], b_frag[wn], c_frags[wm][wn]);
+                    // Map local iteration to flat fragment arrays
+                    constexpr size_t a_slice = warp_m_is_major ? 0 : (wn / warp_tile_n);
+                    constexpr size_t b_slice = warp_m_is_major ? (wm / warp_tile_m) : 0;
+                    constexpr size_t a_wmma  = wm + a_slice * warp_tile_m;
+                    constexpr size_t b_wmma  = wn + b_slice * warp_tile_n;
+
+                    wmma(a_frag[a_wmma],
+                         b_frag[b_wmma],
+                         c_frags[wm % warp_tile_m][wn % warp_tile_n]);
                 }(),
                 ...);
-        }(std::make_index_sequence<num_combos>{});
+        }(std::make_index_sequence<total_combos>{});
+    };
+
+    for(int k_tile = 0; k_tile < K - block_k; k_tile += block_k)
+    {
+        const U* ca0    = current_a + warp_offset_A;
+        const U* cb0    = current_b + warp_offset_B;
+        const U* next_A = A_tile_ptr + global_mult_A;
+        const U* next_B = B_tile_ptr + global_mult_B;
+
+        run_fold.template operator()<true>(ca0, cb0, next_A, next_B);
 
         regs_a.commit(next_a, tid);
         regs_b.commit(next_b, tid);
 
-        // Swap buffer pointers
         U* temp_a = current_a;
         U* temp_b = current_b;
         current_a = next_a;
@@ -350,79 +406,10 @@ __device__ __forceinline__ void gemm_impl(
         __syncthreads();
     }
 
-    // Epilogue for the final K tile
-    const U* curr_a = current_a + warp_offset_A;
-    const U* curr_b = current_b + warp_offset_B;
+    const U* ca0 = current_a + warp_offset_A;
+    const U* cb0 = current_b + warp_offset_B;
 
-    auto load_a_frag = [&]<size_t idx>()
-    {
-        load_matrix<m_input::matrix_a, LAYOUT_A>(a_frag[idx],
-                                                 curr_a + idx * frag_offset_A,
-                                                 block_m,
-                                                 stride_a);
-    };
-
-    auto load_b_frag = [&]<size_t idx>()
-    {
-        load_matrix<m_input::matrix_b, LAYOUT_B>(b_frag[idx],
-                                                 curr_b + idx * frag_offset_B,
-                                                 stride_b,
-                                                 block_n);
-    };
-
-    if constexpr(warp_m_is_major)
-    {
-        load_a_frag.template operator()<0>();
-        load_b_frag.template operator()<0>();
-    }
-    else
-    {
-        load_b_frag.template operator()<0>();
-        load_a_frag.template operator()<0>();
-    }
-
-    [&]<size_t... i>(std::index_sequence<i...>)
-    {
-        (
-            [&]()
-            {
-                constexpr size_t wm = get_wm(i);
-                constexpr size_t wn = get_wn(i);
-
-                constexpr size_t next_i = i + 1;
-                if constexpr(next_i < num_combos)
-                {
-                    constexpr size_t next_wm = get_wm(next_i);
-                    constexpr size_t next_wn = get_wn(next_i);
-
-                    if constexpr(warp_m_is_major)
-                    {
-                        if constexpr(next_wm != wm)
-                        {
-                            load_a_frag.template operator()<next_wm>();
-                        }
-                        if constexpr(next_wn != wn && next_wm == 0)
-                        {
-                            load_b_frag.template operator()<next_wn>();
-                        }
-                    }
-                    else
-                    {
-                        if constexpr(next_wn != wn)
-                        {
-                            load_b_frag.template operator()<next_wn>();
-                        }
-                        if constexpr(next_wm != wm && next_wn == 0)
-                        {
-                            load_a_frag.template operator()<next_wm>();
-                        }
-                    }
-                }
-
-                wmma(a_frag[wm], b_frag[wn], c_frags[wm][wn]);
-            }(),
-            ...);
-    }(std::make_index_sequence<num_combos>{});
+    run_fold.template operator()<false>(ca0, cb0, nullptr, nullptr);
 
     __syncthreads();
 
@@ -432,24 +419,42 @@ __device__ __forceinline__ void gemm_impl(
     constexpr int chunk_cols = wmma_tile;
 
     constexpr int num_chunks = is_col_major ? (warps_n * warp_tile_n) : (warps_m * warp_tile_m);
+    constexpr int available_bytes  = 2 * lds_size * static_cast<int>(sizeof(U));
+    constexpr int chunk_unit_bytes = is_col_major
+                                         ? (block_m * chunk_cols * static_cast<int>(sizeof(T)))
+                                         : (chunk_rows * block_n * static_cast<int>(sizeof(T)));
 
-    constexpr int available_bytes   = 2 * lds_size * static_cast<int>(sizeof(U));
-    constexpr int chunk_slice_bytes = is_col_major
-                                          ? (block_m * chunk_cols * static_cast<int>(sizeof(T)))
-                                          : (chunk_rows * block_n * static_cast<int>(sizeof(T)));
+    // Group multiple chunks into one store/flush pass to reduce barriers
+    constexpr int chunk_multiple = []() constexpr
+    {
+        for(int m = num_chunks; m >= 1; --m)
+        {
+            if(num_chunks % m == 0 && m * chunk_unit_bytes <= available_bytes)
+            {
+                return m;
+            }
+        }
+        return 1;
+    }();
 
-    // Store two chunks per LDS buffer when they fit, halving sync and flush count.
-    constexpr bool can_pair = (2 * chunk_slice_bytes <= available_bytes);
+    constexpr int num_groups = num_chunks / chunk_multiple;
+    constexpr int group_cols = is_col_major ? chunk_multiple * chunk_cols : chunk_cols;
+    constexpr int group_rows = is_col_major ? chunk_rows : chunk_multiple * chunk_rows;
+    constexpr int group_step = is_col_major ? group_cols : group_rows;
+    constexpr int transfer_m = is_col_major ? block_m : group_step;
+    constexpr int transfer_n = is_col_major ? group_step : block_n;
 
     T* c_buf = reinterpret_cast<T*>(lds_mem);
+    shared_to_global_store<LAYOUT_C, bits, full_block, transfer_m, transfer_n, is_aligned, T>
+        store_c(C, static_cast<unsigned>(M) * static_cast<unsigned>(N));
 
+    // Stores a chunk to LDS before block-wide flush
     auto store_chunk = [&]<size_t ci>(T* buf, int local_offset)
     {
         if constexpr(is_col_major)
         {
             constexpr int responsible_warp_col = static_cast<int>(ci) / warp_tile_n;
             constexpr int wn_idx               = static_cast<int>(ci) % warp_tile_n;
-            constexpr int buf_cols             = can_pair ? 2 * chunk_cols : chunk_cols;
 
             if(warp_col == responsible_warp_col)
             {
@@ -461,7 +466,7 @@ __device__ __forceinline__ void gemm_impl(
                                                       + half_warp_id,
                                                   local_offset + half_lane,
                                                   block_m,
-                                                  buf_cols),
+                                                  group_cols),
                      ...);
                 }(std::make_index_sequence<warp_tile_m>{});
             }
@@ -470,7 +475,6 @@ __device__ __forceinline__ void gemm_impl(
         {
             constexpr int responsible_warp_row = static_cast<int>(ci) / warp_tile_m;
             constexpr int wm_idx               = static_cast<int>(ci) % warp_tile_m;
-            constexpr int buf_rows             = can_pair ? 2 * chunk_rows : chunk_rows;
 
             if(warp_row == responsible_warp_row)
             {
@@ -481,7 +485,7 @@ __device__ __forceinline__ void gemm_impl(
                                                   local_offset + half_warp_id,
                                                   warp_n_base + static_cast<int>(wn) * wmma_tile
                                                       + half_lane,
-                                                  buf_rows,
+                                                  group_rows,
                                                   block_n),
                      ...);
                 }(std::make_index_sequence<warp_tile_n>{});
@@ -489,75 +493,107 @@ __device__ __forceinline__ void gemm_impl(
         }
     };
 
-    auto flush_chunk = [&]<size_t ci, int STEP>(T* buf)
+    auto flush_group = [&]<size_t gi>(T* buf)
     {
         if constexpr(is_col_major)
         {
-            load_shared_to_global<LAYOUT_C, bits, full_block, block_m, STEP, is_aligned>(
-                C,
-                buf,
-                block_row,
-                block_col + static_cast<int>(ci) * wmma_tile,
-                M,
-                N,
-                tid);
+            store_c.store(buf, block_row, block_col + static_cast<int>(gi) * group_step, M, N, tid);
         }
         else
         {
-            load_shared_to_global<LAYOUT_C, bits, full_block, STEP, block_n, is_aligned>(
-                C,
-                buf,
-                block_row + static_cast<int>(ci) * wmma_tile,
-                block_col,
-                M,
-                N,
-                tid);
+            store_c.store(buf, block_row + static_cast<int>(gi) * group_step, block_col, M, N, tid);
         }
     };
 
-    if constexpr(can_pair)
+    // Store all chunks for group g
+    auto store_group = [&]<size_t g>()
     {
-        static_assert(num_chunks % 2 == 0,
-                      "num_chunks must be even (warps and warp_tiles are powers of two)");
-        constexpr int num_pairs = num_chunks / 2;
-
-        [&]<size_t... pi>(std::index_sequence<pi...>)
+        [&]<size_t... li>(std::index_sequence<li...>)
         {
-            (
-                [&]()
-                {
-                    constexpr size_t ci0 = pi * 2;
-                    constexpr size_t ci1 = ci0 + 1;
+            (store_chunk.template operator()<g * chunk_multiple + li>(c_buf,
+                                                                      static_cast<int>(li)
+                                                                          * wmma_tile),
+             ...);
+        }(std::make_index_sequence<chunk_multiple>{});
+    };
 
-                    store_chunk.template operator()<ci0>(c_buf, 0);
-                    store_chunk.template operator()<ci1>(c_buf, wmma_tile);
-                    __syncthreads();
-                    flush_chunk.template operator()<ci0, 2 * wmma_tile>(c_buf);
-                    __syncthreads();
-                }(),
-                ...);
-        }(std::make_index_sequence<num_pairs>{});
-    }
-    else
+    [&]<size_t... gi>(std::index_sequence<gi...>)
     {
-        [&]<size_t... ci>(std::index_sequence<ci...>)
-        {
-            (
-                [&]()
-                {
-                    store_chunk.template operator()<ci>(c_buf, 0);
-                    __syncthreads();
-                    flush_chunk.template operator()<ci, wmma_tile>(c_buf);
-                    __syncthreads();
-                }(),
-                ...);
-        }(std::make_index_sequence<num_chunks>{});
-    }
+        (
+            [&]()
+            {
+                store_group.template operator()<gi>();
+                __syncthreads();
+                flush_group.template operator()<gi>(c_buf);
+                __syncthreads();
+            }(),
+            ...);
+    }(std::make_index_sequence<num_groups>{});
 }
 
 /**
  * @brief Functor wrapping the GEMM kernel launch.
+ *
+ * @tparam T Data type of output matrix C.
+ * @tparam U Data type of input matrices A and B.
+ * @tparam LAYOUT_C Memory layout of C.
+ * @tparam LAYOUT_A Memory layout of A.
+ * @tparam LAYOUT_B Memory layout of B.
+ * @tparam warps_m Number of warps mapped to the M dimension.
+ * @tparam warps_n Number of warps mapped to the N dimension.
+ * @tparam warp_tile_m Number of WMMA tiles per warp in the M dimension.
+ * @tparam warp_tile_n Number of WMMA tiles per warp in the N dimension.
+ * @tparam k_slices Number of wmma_tile-sized K-slices packed into one block.
+ * @tparam swizzle Swizzle size for the block mapping.
+ * @tparam bits Vectorization bit width for memory loads.
+ * @tparam is_aligned True if the global matrix dimensions are strictly aligned to the load width.
  */
+template<class T,
+         class U,
+         m_layout LAYOUT_C,
+         m_layout LAYOUT_A,
+         m_layout LAYOUT_B,
+         int      warps_m,
+         int      warps_n,
+         int      warp_tile_m,
+         int      warp_tile_n,
+         int      k_slices,
+         int      swizzle,
+         int      bits,
+         int      is_aligned>
+struct kernel_gemm_impl
+{
+    using config = wave_config<LAYOUT_A, LAYOUT_B, warps_m, warps_n>;
+
+    /**
+     * @brief The global entry point for the GEMM kernel.
+     *
+     * @param C Output matrix C pointer.
+     * @param A Input matrix A pointer.
+     * @param B Input matrix B pointer.
+     * @param M Number of rows in matrices A and C.
+     * @param N Number of columns in matrices B and C.
+     * @param K Number of columns in A and rows in B.
+     */
+    __global__ __launch_bounds__(warp_size* warps_m* warps_n) static void run(
+        T* __restrict__ C, const U* __restrict__ A, const U* __restrict__ B, int M, int N, int K)
+    {
+        gemm_impl<T,
+                  U,
+                  LAYOUT_C,
+                  LAYOUT_A,
+                  LAYOUT_B,
+                  warps_m,
+                  warps_n,
+                  warp_tile_m,
+                  warp_tile_n,
+                  k_slices,
+                  swizzle,
+                  bits,
+                  is_aligned>(C, A, B, M, N, K);
+    }
+};
+
 template<class T,
          class U,
          m_layout LAYOUT_C,
@@ -570,12 +606,24 @@ template<class T,
          int      swizzle,
          int      bits,
          int      is_aligned>
-struct kernel_gemm_impl
+struct kernel_gemm_impl<T,
+                        U,
+                        LAYOUT_C,
+                        LAYOUT_A,
+                        LAYOUT_B,
+                        warps_m,
+                        warps_n,
+                        warp_tile_m,
+                        warp_tile_n,
+                        1,
+                        swizzle,
+                        bits,
+                        is_aligned>
 {
     using config = wave_config<LAYOUT_A, LAYOUT_B, warps_m, warps_n>;
 
     /**
-     * @brief The global entry point for the GEMM kernel.
+     * @brief The global entry point for the specialized GEMM kernel (k_slices = 1).
      */
     __global__ __launch_bounds__(warp_size* warps_m* warps_n)
         __attribute__((amdgpu_waves_per_eu(config::min,
@@ -595,6 +643,7 @@ struct kernel_gemm_impl
                   warps_n,
                   warp_tile_m,
                   warp_tile_n,
+                  1, // k_slices = 1
                   swizzle,
                   bits,
                   is_aligned>(C, A, B, M, N, K);

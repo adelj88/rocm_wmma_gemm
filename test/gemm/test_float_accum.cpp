@@ -188,6 +188,11 @@ TYPED_TEST(GEMMFloatAccumTest, Size320x320x320)
     this->VerifyGEMM(320, 320, 320);
 }
 
+TYPED_TEST(GEMMFloatAccumTest, Size384x384x384)
+{
+    this->VerifyGEMM(384, 384, 384);
+}
+
 TYPED_TEST(GEMMFloatAccumTest, Size320x512x512)
 {
     this->VerifyGEMM(320, 512, 512);

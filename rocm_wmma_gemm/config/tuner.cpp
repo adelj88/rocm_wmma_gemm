@@ -206,6 +206,7 @@ struct config_params
     int         warps_n;
     int         warp_tile_m;
     int         warp_tile_n;
+    int         k_slices;
     int         swizzle;
     int         bits;
     int         layout_a; // 0=row_major, 1=col_major
@@ -262,8 +263,8 @@ template struct kernel_gemm_impl<)"
                   << (config.layout_a == 0 ? "m_layout::row_major" : "m_layout::col_major") << ", "
                   << (config.layout_b == 0 ? "m_layout::row_major" : "m_layout::col_major") << ", "
                   << config.warps_m << ", " << config.warps_n << ", " << config.warp_tile_m << ", "
-                  << config.warp_tile_n << ", " << config.swizzle << ", " << config.bits << ", "
-                  << is_aligned << R"(>;
+                  << config.warp_tile_n << ", " << config.k_slices << ", " << config.swizzle << ", "
+                  << config.bits << ", " << is_aligned << R"(>;
 
 } // namespace rocm_wmma_gemm
 )";
@@ -371,8 +372,8 @@ bool compile_kernel(const config_params& config, const std::string& type_str = "
                    << (config.layout_b == 0 ? "rocm_wmma_gemm::m_layout::row_major"
                                             : "rocm_wmma_gemm::m_layout::col_major")
                    << ", " << config.warps_m << ", " << config.warps_n << ", " << config.warp_tile_m
-                   << ", " << config.warp_tile_n << ", " << config.swizzle << ", " << config.bits
-                   << ", " << is_aligned << ">::run";
+                   << ", " << config.warp_tile_n << ", " << config.k_slices << ", " << config.swizzle
+                   << ", " << config.bits << ", " << is_aligned << ">::run";
 
     std::string kernel_name = kernel_name_ss.str();
     std::cout << "Adding name expression: " << kernel_name << std::endl;
@@ -511,10 +512,10 @@ void run_kernel_benchmark(benchmark::State& state)
 
 int main(int argc, char* argv[])
 {
-    if(argc < 14 || argc > 15)
+    if(argc < 15 || argc > 16)
     {
         std::cerr << "Usage: " << argv[0]
-                  << " M N K warps_m warps_n warp_tile_m warp_tile_n swizzle bits "
+                  << " M N K warps_m warps_n warp_tile_m warp_tile_n k_slices swizzle bits "
                      "layout_a layout_b layout_c gpu_arch [type]"
                   << std::endl;
         std::cerr << "  type: f16_f16 (default), f32_f16, bf16_bf16, f32_bf16" << std::endl;
@@ -529,14 +530,15 @@ int main(int argc, char* argv[])
     g_config.warps_n     = std::atoi(argv[5]);
     g_config.warp_tile_m = std::atoi(argv[6]);
     g_config.warp_tile_n = std::atoi(argv[7]);
-    g_config.swizzle     = std::atoi(argv[8]);
-    g_config.bits        = std::atoi(argv[9]);
-    g_config.layout_a    = std::atoi(argv[10]);
-    g_config.layout_b    = std::atoi(argv[11]);
-    g_config.layout_c    = std::atoi(argv[12]);
-    std::string tmp      = argv[13];
+    g_config.k_slices    = std::atoi(argv[8]);
+    g_config.swizzle     = std::atoi(argv[9]);
+    g_config.bits        = std::atoi(argv[10]);
+    g_config.layout_a    = std::atoi(argv[11]);
+    g_config.layout_b    = std::atoi(argv[12]);
+    g_config.layout_c    = std::atoi(argv[13]);
+    std::string tmp      = argv[14];
     g_config.gpu_arch    = "--offload-arch=" + tmp;
-    std::string type_str = (argc == 15) ? argv[14] : "f16_f16";
+    std::string type_str = (argc == 16) ? argv[15] : "f16_f16";
 
     // Initialize test data
     if(type_str == "f32_f16")
@@ -565,8 +567,9 @@ int main(int argc, char* argv[])
 
     std::cout << "Successfully compiled kernel for config: " << g_config.warps_m << ","
               << g_config.warps_n << "," << g_config.warp_tile_m << "," << g_config.warp_tile_n
-              << "," << g_config.swizzle << "," << g_config.bits << "," << g_config.layout_a << ","
-              << g_config.layout_b << "," << g_config.layout_c << std::endl;
+              << "," << g_config.k_slices << "," << g_config.swizzle << "," << g_config.bits << ","
+              << g_config.layout_a << "," << g_config.layout_b << "," << g_config.layout_c
+              << std::endl;
 
     // Initialize benchmark
     benchmark::Initialize(&argc, argv);

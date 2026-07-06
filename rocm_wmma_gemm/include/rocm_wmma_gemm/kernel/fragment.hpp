@@ -194,13 +194,18 @@ __device__ __forceinline__ auto load_matrix(fragment<T, TILE>& frag, const T* da
                                 || (MATRIX == m_input::matrix_b && ACCESS == m_layout::col_major),
                             void>::type
 {
-    using type        = typename type_selector<T>::type;
-    using vector_type = type __attribute__((ext_vector_type(TILE)));
+    const T* tmp = data;
+    auto     it  = frag.begin();
 
-    const vector_type* src_ptr  = reinterpret_cast<const vector_type*>(data);
-    vector_type*       dest_ptr = reinterpret_cast<vector_type*>(&frag.get());
+    auto load_element = [&]<size_t i>()
+    {
+        *it = *tmp;
+        ++tmp;
+        ++it;
+    };
 
-    *dest_ptr = *src_ptr;
+    [&]<size_t... i>(std::index_sequence<i...>)
+    { (load_element.template operator()<i>(), ...); }(std::make_index_sequence<TILE>{});
 }
 
 /**

@@ -1,43 +1,55 @@
 #!/usr/bin/env python3
-"""WMMA kernel configuration tuner using Parameter-less GOMEA.
+"""WMMA kernel configuration tuner using a surrogate-assisted EA (SAEA).
 
-This script optimizes GPU kernel configurations (block sizes, warps, etc.)
-using the Gene-pool Optimal Mixing Evolutionary Algorithm (GOMEA). GPU tuning
-has strong "epistasis" (parameters interact heavily, e.g., block size and bits).
+This script optimizes GPU kernel configurations (block sizes, warps, k-slices, etc.)
+using a canonical surrogate-assisted evolutionary algorithm (Jin 2011): a genetic
+algorithm drives the search, while a random-forest surrogate pre-screens offspring so
+that expensive real kernel evaluations are spent only on the most promising candidates.
 
-Linkage Learning (FOS construction) — canonical LT-GOMEA / niched-GOMEA
-(Thierens 2010; Maree et al.):
-  - Truncation selection: keep the best TRUNCATION_TAU fraction of all scored
-    configs. This is where fitness enters linkage learning — the linkage tree then
-    captures the dependency structure shared by good solutions. If a block of
-    parameters must move together to be fast, the survivors share it, so its MI is
-    high and UPGMA groups it.
-  - Balanced leader clustering of the selected set by structural Hamming distance
-    (threshold floor(n_params * 0.3)), so structurally distinct basins keep their
-    own linkage model instead of being averaged into one dominant tree. This is the
-    standard mechanism for multimodality / escaping local optima.
-  - Per cluster: rank-based (ordinal) Mutual Information, then UPGMA hierarchical
-    clustering into FOS subsets, with a spurious-linkage guard (MI <= 1e-6). Until
-    at least MIN_SAMPLE configs survive truncation, a univariate FOS is used.
+Why SAEA here:
+  GPU GEMM tuning is multimodal with interlinked parameters — k_slices, bits, swizzle and
+  the tile shape jointly determine performance, and structurally different configs sit in
+  distinct, often near-tied performance basins. The EA's local variation (crossover +
+  mutation of good individuals) probes the neighbourhood of known-good configs (where a
+  smooth global surrogate tends to interpolate over a slightly-better neighbour), while
+  the surrogate keeps the search sample-efficient by predicting which offspring are worth
+  benchmarking. Diversity-preserving selection (below) keeps several basins represented
+  at once, so the search does not collapse onto one region and miss a near-tied optimum
+  elsewhere. The combination targets all three weaknesses: pure evolutionary search wastes
+  evals on poor offspring, a pure surrogate smooths over narrow optima, and a purely
+  elitist population converges prematurely onto a single basin.
 
-Optimization loop:
-  - Interleaved Multi-Start (IMS) spawns geometrically larger populations (4, 8, 16 ...)
-    following a binary-carry schedule, so smaller populations explore quickly while
-    larger ones refine promising regions.
-  - Each individual is assigned to its nearest cluster (by Hamming distance to the
-    cluster leader) and uses that cluster's FOS for gene-pool mixing.
-  - Strict Forced Improvement: a stagnant individual is forced to mix with its
-    closest elite; if it still fails to improve, it is randomized.
-  - Niching Hall of Fame: up to 4 diverse elites are kept (locally and globally);
-    the Global Hall of Fame seeds newly spawned populations to transfer knowledge
-    across restarts without collapsing into a single basin.
-  - Descending stratified initialisation ensures new populations sample across all
-    warps_m * warp_tile_m * warps_n * warp_tile_n tile areas rather than clustering
-    in one region.
-  - Stagnation termination retires small populations that bounce between local
-    optima, reallocating budget to larger, exploratory populations.
-  - Layout sharing & competitive baselines: row-major C configs seed col-major C
-    runs, raced against any input baseline to halve the budget when they win.
+Algorithm:
+  - Seed an initial, fixed-size population with a deterministic random sample of valid
+    configs.
+  - Each generation: fit a random forest on all real-evaluated configs; breed a batch of
+    valid, unseen offspring via binary tournament selection + uniform crossover + mutation;
+    rank the offspring by Expected Improvement under the surrogate; real-evaluate only the
+    top few.
+  - Diversity-preserving replacement (canonical multimodal-GA recipe): each evaluated
+    offspring competes only with the population member most structurally similar to it
+    (Hamming distance) — restricted tournament replacement / crowding (Harik 1995) — and
+    takes that slot only if faster. Because replacement is local, structurally distinct
+    basins each keep a representative instead of the population collapsing onto the single
+    best region. A small elite is protected from replacement so the incumbent best is never
+    displaced. Binary tournament (k=2) keeps selection pressure low (Blickle & Thiele).
+  - One-hot encoding lets the forest model value-combination effects.
+  - Offspring are always constraint-valid, so invalid configs are never benchmarked.
+  - Budget is the number of kernel evaluations; results are cached so repeats are free.
+
+Parameter-agnostic by construction:
+  Adding or removing a tunable requires editing only `param_space`; the encoding,
+  crossover, mutation and constraint check all read the parameter set from it. Nothing
+  about which parameters matter or how they relate is hard-coded — the surrogate learns
+  the interaction structure from data. Determinism is per-(size, layout): each layout
+  draws its own reproducible RNG stream (and forest seed), so a standalone run and the
+  same layout inside a full sweep produce identical results.
+
+Layout sweep (tune_all):
+  Layout sharing & competitive baselines: row-major C configs seed col-major C runs,
+  raced against any input baseline to halve the budget when they win.
+
+Dependencies: numpy, scikit-learn, scipy (imported lazily inside tune_layout).
 """
 
 import subprocess
@@ -48,19 +60,25 @@ import sys
 import random
 import itertools
 import math
+import hashlib
 from collections import defaultdict
 from pathlib import Path
 
 
+# Canonical tunable-parameter order. Single source of truth shared by the tuner's
+# param_space and the JSON read/merge helpers, so a config tuple's element order is
+# defined in exactly one place. Adding/removing/reordering a parameter here (and in
+# WMMATuner.param_space, which must use the same keys) is the only edit required —
+# nothing positional is duplicated elsewhere.
+PARAM_ORDER = [
+    'warps_m', 'warps_n', 'warp_tile_m', 'warp_tile_n', 'k_slices', 'swizzle', 'bits'
+]
+
+
 class WMMATuner:
-    """Parameter-less GOMEA tuner for WMMA kernel configurations."""
+    """Surrogate-assisted evolutionary tuner for WMMA kernel configurations."""
 
     VALID_BLOCK_SIZES = [1, 2, 4, 8, 16, 32, 64]
-
-    # Linkage learning (canonical LT-GOMEA): fraction of scored configs kept by
-    # truncation selection before learning, and minimum survivors needed to learn.
-    TRUNCATION_TAU = 0.5
-    MIN_SAMPLE = 8
 
     def __init__(self, max_shared_memory=65536, gpu_arch="gfx1100",
                  random_seed=42, type_str="f16_f16"):
@@ -69,14 +87,13 @@ class WMMATuner:
         self.random_seed = random_seed
         self.type_str = type_str
 
-        random.seed(random_seed)
-
         # All tunable parameters. Edit this dictionary to add/remove parameters.
         self.param_space = {
             'warps_m':          [1, 2, 4, 8],
             'warps_n':          [1, 2, 4, 8],
-            'warp_tile_m':      [1, 2, 4, 8],
-            'warp_tile_n':      [1, 2, 4, 8],
+            'warp_tile_m':      [1, 2, 3, 4, 8],
+            'warp_tile_n':      [1, 2, 3, 4, 8],
+            'k_slices':         [1, 2, 4],
             'swizzle':          [4, 8, 16],
             'bits':             [128, 256],
         }
@@ -84,10 +101,34 @@ class WMMATuner:
         self.param_names = list(self.param_space.keys())
         self.n_params = len(self.param_names)
         self.IDX = {name: i for i, name in enumerate(self.param_names)}
+        # Sorted allowed values per parameter, used for the one-hot encoding that feeds
+        # the surrogate model. Sorted so the encoding is stable across runs.
+        self._param_values = [sorted(self.param_space[n]) for n in self.param_names]
+
+        # Guard the single-source-of-truth invariant: config tuples produced here must
+        # use the same element order the JSON helpers read/write with.
+        assert self.param_names == PARAM_ORDER, (
+            f"param_space order {self.param_names} != PARAM_ORDER {PARAM_ORDER}")
 
         # Pre-generate all valid configurations to sample from later
         self.valid_configs = self._generate_valid_configs()
-        print(f"Total valid configurations: {len(self.valid_configs)}")
+        self._print_layout_configs_summary()
+
+    def _print_layout_configs_summary(self):
+        """Prints the count of valid configurations for each of the 8 layout combinations."""
+        layouts = [
+            (la, lb, lc)
+            for la in [0, 1]
+            for lb in [0, 1]
+            for lc in [0, 1]
+        ]
+        print("Valid configurations per layout combination (A, B, C):")
+        for la, lb, lc in layouts:
+            la_str = "row" if la == 0 else "col"
+            lb_str = "row" if lb == 0 else "col"
+            lc_str = "row" if lc == 0 else "col"
+            cnt = sum(1 for c in self.valid_configs if self._check_constraints(c, la, lb, lc))
+            print(f"  A={la_str}, B={lb_str}, C={lc_str}: {cnt}")
 
     # ------------------------------------------------------------------
     # Configuration & Constraint Helpers
@@ -102,7 +143,7 @@ class WMMATuner:
                 configs.append(combo)
         return configs
 
-    def _check_constraints(self, config, layout_a=None, layout_b=None):
+    def _check_constraints(self, config, layout_a=None, layout_b=None, layout_c=None):
         """Hardware constraint checker. Rejects configs that exceed shared memory or warp limits."""
         wm = config[self.IDX['warps_m']]
         wn = config[self.IDX['warps_n']]
@@ -110,21 +151,30 @@ class WMMATuner:
         wtn = config[self.IDX['warp_tile_n']]
         bits = config[self.IDX['bits']]
         swizzle = config[self.IDX['swizzle']]
+        k_slices = config[self.IDX['k_slices']]
 
-        if wm == 0 or wn == 0 or wtm == 0 or wtn == 0 or bits == 0 or swizzle == 0:
+        if wm == 0 or wn == 0 or wtm == 0 or wtn == 0 or bits == 0 or swizzle == 0 or k_slices == 0:
             return False
-
-        if layout_a == 0 and layout_b == 0:
-            if swizzle != 8:
-                return False
 
         if wtm == 1 and wtn == 1:
             return False
 
+        # Layout-keyed rules only apply when the layout is known. The base pool
+        # (_generate_valid_configs calls with layouts=None) must stay permissive so it
+        # contains every variant; the per-layout pass prunes from there. The full
+        # k_slices x bits space is left to the search rather than being pruned by hand-
+        # coded per-layout rules.
+        if layout_a is not None and layout_b is not None:
+            if layout_a == 0 and layout_b == 0:
+                if swizzle != 8:
+                    return False
+
         wmma_tile = 16
         block_m = wm * wtm * wmma_tile
         block_n = wn * wtn * wmma_tile
-        block_k = wmma_tile
+
+        # k_slices wmma_tile-sized slices are packed along the contraction dimension.
+        block_k = k_slices * wmma_tile
 
         if layout_a is not None and layout_b is not None:
             pad_a = 8 if layout_a == 0 else 0
@@ -168,6 +218,7 @@ class WMMATuner:
                 str(M), str(N), str(K),
                 str(d['warps_m']), str(d['warps_n']),
                 str(d['warp_tile_m']), str(d['warp_tile_n']),
+                str(d['k_slices']),
                 str(d['swizzle']),
                 str(d['bits']),
                 str(la), str(lb), str(lc), self.gpu_arch, self.type_str
@@ -179,279 +230,113 @@ class WMMATuner:
         except Exception:
             return float('inf')
 
-    # ------------------------------------------------------------------
-    # Linkage Learning (Dynamic FOS via Mutual Information + UPGMA)
-    # ------------------------------------------------------------------
 
-    def _rank_transform(self, configs, param_idx):
-        """
-        Converts raw parameter values for a single dimension into fractional ranks
-        (0.0 .. 1.0) across the config set. Ties receive the average of their ranks.
-        This makes MI sensitive to ordinal monotone relationships (e.g. larger warp_tile_m
-        co-occurring with larger warp_tile_n) rather than treating values as unordered labels.
-        """
-        values = [cfg[param_idx] for cfg in configs]
-        sorted_vals = sorted(set(values))
-        rank_map = {v: i / max(len(sorted_vals) - 1, 1) for i, v in enumerate(sorted_vals)}
-        return [rank_map[v] for v in values]
-
-    def _compute_mi_matrix(self, configs):
-        """
-        Computes a pairwise rank-based Mutual Information matrix over `configs`.
-
-        Values are first rank-transformed per parameter (ordinal-aware), then
-        discretised into 4 equal-width bins before computing MI. This captures
-        monotone co-dependencies that nominal MI would miss while remaining fast.
-        Returns an (n_params x n_params) symmetric matrix.
-        """
-        n_params = self.n_params
-        n = len(configs)
-        MI = [[0.0] * n_params for _ in range(n_params)]
-
-        # Pre-compute binned ranks for every parameter dimension
-        n_bins = 4
-        binned = []
-        for k in range(n_params):
-            ranks = self._rank_transform(configs, k)
-            binned.append(tuple(min(int(r * n_bins), n_bins - 1) for r in ranks))
-
-        for i in range(n_params):
-            for j in range(i + 1, n_params):
-                counts_i = defaultdict(int)
-                counts_j = defaultdict(int)
-                counts_ij = defaultdict(int)
-                for row in range(n):
-                    vi, vj = binned[i][row], binned[j][row]
-                    counts_i[vi] += 1
-                    counts_j[vj] += 1
-                    counts_ij[(vi, vj)] += 1
-
-                mi = 0.0
-                for (vi, vj), c_ij in counts_ij.items():
-                    p_ij = c_ij / n
-                    p_i = counts_i[vi] / n
-                    p_j = counts_j[vj] / n
-                    if p_i > 0 and p_j > 0:
-                        mi += p_ij * math.log(p_ij / (p_i * p_j))
-
-                MI[i][j] = mi
-                MI[j][i] = mi
-
-        return MI
-
-    def _upgma_fos(self, MI):
-        """
-        Builds a FOS via UPGMA hierarchical clustering over a pairwise MI matrix.
-        Returns a list of tuples (parameter index groups) — univariate singletons
-        plus every intermediate merge group with more than one member.
-        Stops merging when the best remaining pair has MI <= 1e-6 (spurious linkage guard).
-        """
-        n_params = self.n_params
-        active_clusters = {i: [i] for i in range(n_params)}
-        next_id = n_params
-        fos_list = [(i,) for i in range(n_params)]
-
-        while len(active_clusters) > 1:
-            best_pair = None
-            max_mi = -float('inf')
-            c_ids = list(active_clusters.keys())
-
-            for idx1 in range(len(c_ids)):
-                for idx2 in range(idx1 + 1, len(c_ids)):
-                    id1, id2 = c_ids[idx1], c_ids[idx2]
-                    c1, c2 = active_clusters[id1], active_clusters[id2]
-                    sum_mi = sum(MI[p1][p2] for p1 in c1 for p2 in c2)
-                    avg_mi = sum_mi / (len(c1) * len(c2))
-
-                    if avg_mi > max_mi:
-                        max_mi = avg_mi
-                        best_pair = (id1, id2)
-
-            # Spurious Linkage Prevention: stop if no meaningful MI remains
-            if max_mi <= 1e-6:
-                break
-
-            id1, id2 = best_pair
-            merged = active_clusters[id1] + active_clusters[id2]
-            del active_clusters[id1]
-            del active_clusters[id2]
-            active_clusters[next_id] = merged
-            next_id += 1
-
-            if len(merged) < n_params:
-                fos_list.append(tuple(merged))
-
-        return fos_list
-
-    def _learn_linkage_tree(self, scored_history):
-        """
-        Builds per-cluster Family-of-Subsets (FOS) linkage trees, the canonical
-        LT-GOMEA / niched-GOMEA construction (Thierens 2010; Maree et al.).
-
-        Pipeline (textbook order):
-          1. Truncation selection: keep the best TRUNCATION_TAU fraction of all
-             scored configs. Selection is where fitness enters linkage learning —
-             the linkage tree then captures the dependency structure shared by good
-             solutions (if a block must move together to be fast, the survivors
-             share it, so its MI is high and UPGMA groups it).
-          2. Balanced leader clustering of the selected set by structural Hamming
-             distance, so structurally distinct basins keep their own linkage model
-             instead of being averaged into one dominant tree (multimodality).
-          3. Per cluster: rank-based MI (_compute_mi_matrix) -> UPGMA FOS.
-
-        Until at least MIN_SAMPLE configs survive truncation, a single univariate
-        model is returned (nothing to learn yet).
-
-        Args:
-            scored_history: list of (config, time) for all finite-time evaluations.
-
-        Returns a list of (cluster_leader_cfg, fos_list) models.
-        """
-        n_params = self.n_params
-        univariate_fos = [(i,) for i in range(n_params)]
-
-        # 1. Truncation selection (fitness enters here).
-        selected = [cfg for cfg, _ in sorted(scored_history, key=lambda x: x[1])]
-        keep = int(len(selected) * self.TRUNCATION_TAU)
-        selected = selected[:keep]
-
-        if len(selected) < self.MIN_SAMPLE:
-            return [((0,) * n_params, univariate_fos)]
-
-        # 2. Balanced leader clustering by structural Hamming distance.
-        hamming_threshold = max(2, int(n_params * 0.3))
-        clusters = {}
-        for cfg in selected:
-            assigned = False
-            for leader in clusters:
-                dist = sum(1 for a, b in zip(cfg, leader) if a != b)
-                if dist <= hamming_threshold:
-                    clusters[leader].append(cfg)
-                    assigned = True
-                    break
-            if not assigned:
-                clusters[cfg] = [cfg]
-
-        # 3. Per-cluster rank-based MI -> UPGMA FOS.
-        models = []
-        for leader, cluster_configs in clusters.items():
-            if len(cluster_configs) < 2:
-                models.append((leader, univariate_fos))
-                continue
-            MI = self._compute_mi_matrix(cluster_configs)
-            models.append((leader, self._upgma_fos(MI)))
-
-        return models
 
     # ------------------------------------------------------------------
-    # GOMEA Optimal Mixing Operators
+    # Surrogate-Assisted Evolutionary Algorithm (SAEA)
     # ------------------------------------------------------------------
 
-    def _optimal_mix(self, individual, ind_time, population, ind_idx, evaluate,
-                     layout_a, layout_b, rng, fos):
-        """Standard Gene-pool mixing."""
-        current = list(individual)
-        current_time = ind_time
-        strict_improved = False
+    def _one_hot(self, config):
+        """One-hot encode a config across every parameter's allowed values.
 
-        shuffled_fos = list(fos)
-        rng.shuffle(shuffled_fos)
+        Categorical encoding (one column per (param, value)) lets the random-forest
+        surrogate treat each parameter as a discrete choice and learn interactions
+        between specific value combinations, rather than assuming any ordinal or linear
+        relationship. Parameter-agnostic: the layout is derived from param_space, so it
+        adapts automatically when parameters are added or removed.
+        """
+        vec = []
+        for i, name in enumerate(self.param_names):
+            for value in self._param_values[i]:
+                vec.append(1.0 if config[i] == value else 0.0)
+        return vec
 
-        for group in shuffled_fos:
-            donor_idx = rng.randrange(len(population))
-            while donor_idx == ind_idx and len(population) > 1:
-                donor_idx = rng.randrange(len(population))
-            _, donor_cfg = population[donor_idx]
+    def _tournament(self, population, fitness, rng, k=2):
+        """Tournament selection: sample k individuals, return the best (lowest time).
 
-            if all(current[i] == donor_cfg[i] for i in group):
-                continue
+        k=2 (binary tournament) is the canonical low-selection-pressure choice
+        (Blickle & Thiele, "A Comparison of Selection Schemes"): it still steers the
+        search toward better individuals while leaving enough of the population's
+        diversity intact for multiple basins to survive. Seeds the winner with the first
+        sampled individual so the result is always a real config, even when every sampled
+        individual has an infinite (failed) fitness — then any of them is a valid parent.
+        """
+        best_i = rng.randrange(len(population))
+        best_t = fitness[best_i]
+        for _ in range(k - 1):
+            i = rng.randrange(len(population))
+            if fitness[i] < best_t:
+                best_t = fitness[i]
+                best_i = i
+        return population[best_i]
 
-            saved =[current[i] for i in group]
-            for i in group:
-                current[i] = donor_cfg[i]
+    def _crossover(self, parent_a, parent_b, rng):
+        """Uniform crossover: each gene is taken from either parent with equal probability."""
+        return tuple(parent_a[i] if rng.random() < 0.5 else parent_b[i]
+                     for i in range(self.n_params))
 
-            candidate = tuple(current)
-            if not self._check_constraints(candidate, layout_a, layout_b):
-                for i, v in zip(group, saved): current[i] = v
-                continue
+    @staticmethod
+    def _hamming(a, b):
+        """Number of parameters that differ between two configs (structural distance)."""
+        return sum(1 for x, y in zip(a, b) if x != y)
 
-            t = evaluate(candidate)
-            if t < current_time:
-                current_time = t
-                strict_improved = True
-            elif t == current_time:
-                current_time = t # Keep neutral walk
-            else:
-                for i, v in zip(group, saved): current[i] = v
+    def _mutate(self, config, rng, layout_a, layout_b, layout_c, rate=None):
+        """Per-gene mutation to another allowed value, then repair to a valid config.
 
-        # ESCAPE HATCH: Full-config swap when no partial group improved
-        if not strict_improved and len(population) > 1:
-            donor_idx = rng.randrange(len(population))
-            while donor_idx == ind_idx:
-                donor_idx = rng.randrange(len(population))
-            _, donor_cfg = population[donor_idx]
-
-            if donor_cfg != tuple(current):
-                if self._check_constraints(donor_cfg, layout_a, layout_b):
-                    t = evaluate(donor_cfg)
-                    if t < current_time:
-                        current = list(donor_cfg)
-                        current_time = t
-                        strict_improved = True
-
-        return tuple(current), current_time, strict_improved
-
-    def _optimal_mix_donor(self, individual, ind_time, donor_cfg, evaluate,
-                           layout_a, layout_b, rng, fos):
-        """Forced Improvement mixing using a specific donor (the closest elite)."""
-        current = list(individual)
-        current_time = ind_time
-        strict_improved = False
-
-        shuffled_fos = list(fos)
-        rng.shuffle(shuffled_fos)
-
-        for group in shuffled_fos:
-            if all(current[i] == donor_cfg[i] for i in group):
-                continue
-
-            saved = [current[i] for i in group]
-            for i in group:
-                current[i] = donor_cfg[i]
-
-            candidate = tuple(current)
-            if not self._check_constraints(candidate, layout_a, layout_b):
-                for i, v in zip(group, saved): current[i] = v
-                continue
-
-            t = evaluate(candidate)
-            if t < current_time:
-                current_time = t
-                strict_improved = True
-            elif t == current_time:
-                current_time = t
-            else:
-                for i, v in zip(group, saved): current[i] = v
-
-        return tuple(current), current_time, strict_improved
-
-    # ------------------------------------------------------------------
-    # Main Tuning Loop (IMS)
-    # ------------------------------------------------------------------
+        Each gene mutates independently with probability `rate` (default 1/n_params, so
+        about one gene changes on average). If the result violates constraints, retry with
+        fresh mutations; fall back to the input if no valid mutant is found. Reads allowed
+        values from param_space, so it stays parameter-agnostic.
+        """
+        if rate is None:
+            rate = 1.0 / self.n_params
+        for _ in range(20):
+            cand = list(config)
+            for i in range(self.n_params):
+                if rng.random() < rate:
+                    cand[i] = rng.choice(self.param_space[self.param_names[i]])
+            cand = tuple(cand)
+            if self._check_constraints(cand, layout_a, layout_b, layout_c):
+                return cand
+        return config
 
     def tune_layout(self, M, N, K, layout_a, layout_b, layout_c,
                     max_evaluations=300, existing_baseline=None):
-        """Tunes a specific matrix size and layout using Parameter-less GOMEA."""
+        """Tunes a specific matrix size and layout using a surrogate-assisted EA (SAEA).
+
+        Canonical SAEA (Jin 2011): a genetic algorithm explores by tournament selection,
+        uniform crossover and mutation, but real (expensive) kernel evaluations are spent
+        sparingly. Each generation the GA produces many offspring; a random-forest
+        surrogate — refit on all real-evaluated configs so far — predicts their times, and
+        only the most promising offspring by Expected Improvement are actually benchmarked.
+        This couples the EA's local, neighbourhood-oriented search (good at finding a
+        slightly-better config next to a known-good one) with the surrogate's sample
+        efficiency (avoiding real evals on offspring predicted to be poor). Offspring are
+        always constraint-valid, so invalid configs are never benchmarked.
+        """
+        import numpy as np
+        from sklearn.ensemble import RandomForestRegressor
+        from scipy.stats import norm
+
         print(f"\nTuning {M}x{N}x{K} layout A={layout_a} B={layout_b} C={layout_c}")
         print(f"  Budget: {max_evaluations} evals")
 
+        # Restart the same seed for every layout so that stochastic noise is identical
+        # across layouts and runs. Standalone runs and full sweeps remain reproducible.
         rng = random.Random(self.random_seed)
+        # A separate NumPy seed makes the forest reproducible.
+        np_seed = self.random_seed % (2**32)
 
-        layout_valid =[c for c in self.valid_configs
-                        if self._check_constraints(c, layout_a, layout_b)]
+        layout_valid = [c for c in self.valid_configs
+                        if self._check_constraints(c, layout_a, layout_b, layout_c)]
         print(f"  {len(layout_valid)} layout-valid configs")
         if not layout_valid:
             return None
+
+        # Clamp the budget to the search-space size (no point evaluating more than exist).
+        if max_evaluations > len(layout_valid):
+            max_evaluations = len(layout_valid)
+            print(f"  Clamping budget to {max_evaluations} (total valid configurations)")
 
         total_evals = 0
         best_config = None
@@ -460,7 +345,7 @@ class WMMATuner:
         cache_hits = 0
 
         def evaluate(config):
-            """Evaluates a config, handles caching, and tracks the global best."""
+            """Evaluates a config, caches the result, and tracks the global best."""
             nonlocal total_evals, cache_hits, best_config, best_time
             if config in seen:
                 cache_hits += 1
@@ -474,190 +359,116 @@ class WMMATuner:
                 best_time = t
                 best_config = config
                 print(f"  New best: {config} -> {t:.3f}ms (eval {total_evals})")
-            elif t == best_time and best_time != float('inf'):
-                best_config = config
-                print(f"  Tied best (updated global best): {config} -> {t:.3f}ms (eval {total_evals})")
-            # else:
-                # print(f"  Eval {total_evals}: {config} -> {t:.3f}ms")
 
             return t
 
-        # ==============================================================
-        # Interleaved Multi-Start (IMS) Loop
-        # ==============================================================
-        populations = []
-        pop_stagnation =[]
-        pop_best_times = []
-        global_elites =[]  # Tracks up to 4 diverse elites across the entire run
-        ims_step = 0
+        valid_set = set(layout_valid)
 
+        # --- Initial population: a deterministic random sample of valid configs. ---
+        pop_size = min(max(12, max_evaluations // 12), len(layout_valid))
+        pop = []
+        pop_fit = []
+        if existing_baseline is not None and existing_baseline in valid_set:
+            pop.append(existing_baseline)
+            pop_fit.append(evaluate(existing_baseline))
+        pool = list(layout_valid)
+        rng.shuffle(pool)
+        for c in pool:
+            if len(pop) >= pop_size or total_evals >= max_evaluations:
+                break
+            if c in seen:
+                continue
+            pop.append(c)
+            pop_fit.append(evaluate(c))
+
+        # --- SAEA generational loop. ---
+        # Each generation: build a surrogate on all real evaluations, breed a large batch
+        # of valid offspring, rank them by Expected Improvement under the surrogate, and
+        # spend real evaluations only on the most promising few. Each survivor enters the
+        # fixed-size population via crowding replacement (below), which preserves basin
+        # diversity instead of collapsing onto the single best region.
+        offspring_per_gen = 48   # candidates the GA proposes and the surrogate screens
+        eval_per_gen = 8         # real evaluations spent on the best-screened offspring
         while total_evals < max_evaluations:
-            ims_step += 1
+            # Fit the surrogate on all real evaluations so far. Failed evals (inf) are
+            # replaced with a finite penalty above the worst real time so the forest learns
+            # those regions are bad without a non-finite target.
+            eval_cfgs = list(seen.keys())
+            y = np.array([seen[c] for c in eval_cfgs], dtype=np.float64)
+            finite = y[np.isfinite(y)]
+            penalty = (float(finite.max()) * 10.0 if finite.size and finite.max() > 0
+                       else (float(finite.max()) + 1.0 if finite.size else 1.0e30))
+            y = np.where(np.isfinite(y), y, penalty)
+            x_train = np.array([self._one_hot(c) for c in eval_cfgs], dtype=np.float64)
+            forest = RandomForestRegressor(
+                n_estimators=64, max_features=0.7, bootstrap=True,
+                random_state=np_seed, n_jobs=-1)
+            forest.fit(x_train, y)
 
-            # IMS Scheduling: Creates the cascade 0, 1, 0, 2, 0, 1, 0, 3...
-            c = (ims_step & -ims_step).bit_length() - 1
-
-            # Initialize a new, larger population if we reach a new 'c' level
-            if c == len(populations):
-                pop_size = 4 * (2 ** c)
-                new_pop =[]
-
-                # Inject baseline into the very first population
-                if c == 0 and existing_baseline is not None:
-                    if self._check_constraints(existing_baseline, layout_a, layout_b):
-                        new_pop.append((evaluate(existing_baseline), existing_baseline))
-
-                # --- Multi-Niche Seeding (Knowledge Transfer) ---
-                # Inject ALL diverse elites from the Global Hall of Fame into the new population.
-                # Because we use Niching, this gives the population a massive head start on
-                # multiple different hills without collapsing into a single gravity well!
-                elif c > 0 and global_elites:
-                    for e_t, e_cfg in global_elites:
-                        if len(new_pop) < pop_size:
-                            new_pop.append((e_t, e_cfg))
-                # ------------------------------------------------
-
-                unseen = [cfg for cfg in layout_valid if cfg not in seen]
-
-                # --- Descending Stratified Initialization ---
-                # Groups unseen configs by total block area and sorts descending.
-                # Guarantees the algorithm tests the largest valid block sizes first.
-                groups = defaultdict(list)
-                for cfg in unseen:
-                    area = cfg[0] * cfg[2] * cfg[1] * cfg[3]
-                    groups[area].append(cfg)
-
-                for g in groups.values():
-                    rng.shuffle(g)
-
-                keys = sorted(list(groups.keys()), reverse=True)
-
-                sampled_cfgs =[]
-                robin = 0
-                while len(sampled_cfgs) < (pop_size - len(new_pop)) and keys:
-                    added = False
-                    for k in keys:
-                        if len(sampled_cfgs) >= (pop_size - len(new_pop)): break
-                        if robin < len(groups[k]):
-                            sampled_cfgs.append(groups[k][robin])
-                            added = True
-                    robin += 1
-                    if not added: break
-                # --------------------------------------------
-
-                for cfg in sampled_cfgs:
-                    if total_evals >= max_evaluations: break
-                    new_pop.append((evaluate(cfg), cfg))
-
-                if new_pop:
-                    populations.append(new_pop)
-                    pop_stagnation.append(0)
-                    pop_best_times.append(float('inf'))
-                    print(f"  [IMS] Spawned Population {c} (size {len(new_pop)})")
-
-            if c >= len(populations):
-                continue
-
-            # Stagnation Termination
-            if pop_stagnation[c] >= 4 or len(set(cfg for _, cfg in populations[c])) <= 1:
-                continue
-
-            pop = populations[c]
-            if len(pop) < 2:
-                continue
-
-            # --- Linkage Learning: canonical per-cluster linkage trees ---
-            # Truncation selection + leader clustering + per-cluster MI/UPGMA.
-            # Each individual mixes with its nearest cluster's FOS (below).
-            scored_history = [(cfg, t) for cfg, t in seen.items() if t != float('inf')]
-            cluster_models = self._learn_linkage_tree(scored_history)
-            # ---------------------------------------------
-
-            # --- Niching: Build the Hall of Fame ---
-            # Instead of a single elitist, we find up to 4 diverse elites in this population.
-            # An elite is considered diverse if it has a Hamming distance >= 2.
-            pop_elites =[]
-            for t, cfg in sorted(pop, key=lambda x: x[0]):
-                is_diverse = True
-                for e_t, e_cfg in pop_elites:
-                    dist = sum(1 for a, b in zip(cfg, e_cfg) if a != b)
-                    if dist < 2:
-                        is_diverse = False
-                        break
-                if is_diverse:
-                    pop_elites.append((t, cfg))
-                if len(pop_elites) >= 4:
-                    break
-
-            # Sync local elites to the Global Hall of Fame for future populations to inherit
-            for e_t, e_cfg in pop_elites:
-                is_diverse = True
-                for idx, (g_t, g_cfg) in enumerate(global_elites):
-                    dist = sum(1 for a, b in zip(e_cfg, g_cfg) if a != b)
-                    if dist < 2:
-                        is_diverse = False
-                        # Niche Climbing: If we found a faster config in the SAME niche, update the global elite!
-                        if e_t < g_t:
-                            global_elites[idx] = (e_t, e_cfg)
-                        break
-                if is_diverse:
-                    global_elites.append((e_t, e_cfg))
-
-            # Keep only the top 4 best diverse elites globally
-            global_elites.sort(key=lambda x: x[0])
-            global_elites = global_elites[:4]
-            # ---------------------------------------
-
-            new_pop =[]
-            for i in range(len(pop)):
-                if total_evals >= max_evaluations:
-                    new_pop.append(pop[i])
+            # Breed valid, unseen offspring via tournament selection + crossover + mutation.
+            offspring = []
+            off_set = set()
+            attempts = 0
+            while len(offspring) < offspring_per_gen and attempts < offspring_per_gen * 20:
+                attempts += 1
+                pa = self._tournament(pop, pop_fit, rng)
+                pb = self._tournament(pop, pop_fit, rng)
+                child = self._crossover(pa, pb, rng)
+                child = self._mutate(child, rng, layout_a, layout_b, layout_c)
+                if child not in valid_set or child in seen or child in off_set:
                     continue
+                offspring.append(child)
+                off_set.add(child)
 
-                ind_time, ind_cfg = pop[i]
+            if not offspring:
+                break  # search space around the population is exhausted
 
-                # Assign to nearest cluster's linkage tree (by Hamming distance).
-                _, ind_fos = min(
-                    cluster_models,
-                    key=lambda m: sum(1 for a, b in zip(ind_cfg, m[0]) if a != b))
-
-                # 1. Gene-pool mixing
-                new_cfg, new_time, improved = self._optimal_mix(
-                    ind_cfg, ind_time, pop, i, evaluate,
-                    layout_a, layout_b, rng, ind_fos)
-
-                # 2. Strict Forced Improvement (FI) via Closest Elite
-                # Find the elite in the Hall of Fame that is most similar to this individual.
-                # This pulls the individual up its *current* hill instead of dragging it
-                # across the landscape to a global optimum, preserving diverse niches!
-                closest_elite = min(pop_elites, key=lambda e: sum(1 for a, b in zip(new_cfg, e[1]) if a != b))
-                elite_time, elite_cfg = closest_elite
-
-                if not improved and new_time > elite_time:
-                    new_cfg, new_time, improved = self._optimal_mix_donor(
-                        new_cfg, new_time, elite_cfg, evaluate,
-                        layout_a, layout_b, rng, ind_fos)
-
-                    # 3. Randomization if STILL no improvement
-                    if not improved:
-                        unseen =[cfg for cfg in layout_valid if cfg not in seen]
-                        if unseen:
-                            new_cfg = rng.choice(unseen)
-                            new_time = evaluate(new_cfg)
-
-                new_pop.append((new_time, new_cfg))
-
-            populations[c] = new_pop
-
-            # Update stagnation tracker
-            current_best = min(new_pop, key=lambda x: x[0])[0]
-            if current_best < pop_best_times[c]:
-                pop_best_times[c] = current_best
-                pop_stagnation[c] = 0
+            # Surrogate pre-screening: rank offspring by Expected Improvement (or, before
+            # any finite result exists, by lowest predicted time) and evaluate the best.
+            x_off = np.array([self._one_hot(c) for c in offspring], dtype=np.float64)
+            per_tree = np.stack([est.predict(x_off) for est in forest.estimators_])
+            mu = per_tree.mean(axis=0)
+            sd = per_tree.std(axis=0) + 1e-9
+            if math.isfinite(best_time):
+                z = (best_time - mu) / sd
+                acq = (best_time - mu) * norm.cdf(z) + sd * norm.pdf(z)
+                order = np.argsort(-acq)
             else:
-                pop_stagnation[c] += 1
+                order = np.argsort(mu)
 
-        print(f"  GOMEA done (Evaluated {total_evals} configs)")
+            # Crowding replacement (Harik 1995, restricted tournament replacement): each
+            # evaluated offspring competes only with the population member most structurally
+            # similar to it, taking that slot if it is faster. Because replacement is local,
+            # structurally distinct configs (different k_slices / bits / swizzle regimes)
+            # each retain a slot, so multiple performance basins stay represented instead of
+            # the population collapsing onto a single best region. A small elite is held out
+            # of replacement so the incumbent best is never displaced.
+            elite_keep = 2
+            for o in order[:eval_per_gen]:
+                if total_evals >= max_evaluations:
+                    break
+                child = offspring[int(o)]
+                t = evaluate(child)
+
+                # Rank current members by fitness to identify the protected elites.
+                ranked = sorted(range(len(pop)), key=lambda i: pop_fit[i])
+                elites = set(ranked[:elite_keep])
+
+                # Find the most similar non-elite member; replace it if the child is faster.
+                nearest = -1
+                nearest_dist = self.n_params + 1
+                for i in range(len(pop)):
+                    if i in elites:
+                        continue
+                    d = self._hamming(child, pop[i])
+                    if d < nearest_dist:
+                        nearest_dist = d
+                        nearest = i
+                if nearest >= 0 and t < pop_fit[nearest]:
+                    pop[nearest] = child
+                    pop_fit[nearest] = t
+
+        print(f"  SAEA done (Evaluated {total_evals} configs)")
 
         # ==============================================================
         # Report
@@ -688,6 +499,8 @@ class WMMATuner:
             'memory_used_bytes': mem,
             'space_coverage_percent': coverage,
         }
+
+
 
     def tune_all(self, sizes=None, layouts=None, max_evaluations=300,
                  existing_configs=None, overwrite=False):
@@ -785,10 +598,7 @@ def load_existing_json(path):
                   f"{'0' if l['C']=='row_major' else '1'}")
             c = e['config']
 
-            out.setdefault(sk, {})[lk] = tuple(
-                c[p] for p in[
-                    'warps_m', 'warps_n', 'warp_tile_m', 'warp_tile_n',
-                    'swizzle', 'bits'])
+            out.setdefault(sk, {})[lk] = tuple(c[p] for p in PARAM_ORDER)
         print(f"Loaded {len(data.get('configurations',[]))} configs from '{path}'")
         return out
     except Exception as e:
@@ -805,8 +615,6 @@ def merge_results(existing, new):
         for lk, bl in ld.items():
             M, N, K = map(int, sk.split('x'))
             la, lb, lc = map(int, lk.split('_'))
-            pnames =['warps_m', 'warps_n', 'warp_tile_m', 'warp_tile_n',
-                       'swizzle', 'bits']
             merged[sk][lk] = {
                 "M": M, "N": N, "K": K,
                 "layout": {
@@ -814,7 +622,7 @@ def merge_results(existing, new):
                     "B": "row_major" if lb == 0 else "col_major",
                     "C": "row_major" if lc == 0 else "col_major"},
                 "config": {p: int(bl[i]) if isinstance(bl[i], (int, float)) else bl[i]
-                           for i, p in enumerate(pnames)},
+                           for i, p in enumerate(PARAM_ORDER)},
                 "avg_time_ms": None, "evaluations": 0,
                 "memory_used_bytes": None, "space_coverage_percent": 0}
     for sk, ld in new.items():
@@ -847,7 +655,7 @@ def parse_layouts(ss):
 
 def main():
     p = argparse.ArgumentParser(
-        description='WMMA kernel tuner (Parameter-less GOMEA)',
+        description='WMMA kernel tuner (surrogate-assisted EA)',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -893,7 +701,7 @@ Examples:
         (0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1),
         (1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 1, 1)]
 
-    print("WMMA Tuner (Parameter-less GOMEA)")
+    print("WMMA Tuner (surrogate-assisted EA)")
     print(f"  Seed: {args.seed}  GPU: {args.gpu_arch}  "
           f"Budget: {args.budget}  Memory: {args.max_memory}")
     print(f"  Sizes: {len(sizes)}  Layouts: {len(layouts)}")
@@ -922,7 +730,7 @@ Examples:
             c = r['config']
             print(f"  {lk}: {c['warps_m']},{c['warps_n']},"
                   f"{c['warp_tile_m']},{c['warp_tile_n']},"
-                  f"{c['swizzle']},{c['bits']}"
+                  f"{c['k_slices']},{c['swizzle']},{c['bits']}"
                   f" -> {r['avg_time_ms']:.3f}ms "
                   f"({r['evaluations']} evals)")
             total_evals += r['evaluations']

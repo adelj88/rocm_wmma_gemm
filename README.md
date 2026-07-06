@@ -92,21 +92,12 @@ Testing on AMD RX 7900 GRE (gfx1100) and 8060S (gfx1151) reveals distinct perfor
 ```
 
 ### Automatic Kernel Tuning
-The library includes a **Parameter-less GOMEA** (Gene-pool Optimal Mixing Evolutionary Algorithm) tuner that automatically finds optimal kernel configurations for different matrix sizes and data layouts. GPU tuning has strong epistasis (parameters interact heavily), making this evolutionary approach highly effective.
+Finding the absolute best kernel configuration (like block sizes, warps, k-slices, swizzle, etc.) is tricky. GPU tuning is highly intertwined—changing one parameter often means you have to adjust another for it to stay fast. On top of that, running thousands of kernels to see what works best is slow.
 
-#### **Tuning Approach**
-The tuner leverages advanced mechanics to efficiently explore the discrete parameter space:
+To solve this, `tune.py` uses a **Surrogate-Assisted Evolutionary Algorithm**. In human terms:
 
-- **Niching (Hall of Fame)**: Instead of a single elitist, the algorithm maintains up to 4 diverse elites globally and locally. Stagnant individuals mix with their closest elite, preserving diverse lineages and destroying gravity wells.
-- **Linkage Learning (FOS construction)**: Uses canonical LT-GOMEA / niched-GOMEA with truncation selection (keeping the best `TRUNCATION_TAU` fraction of scored configs) so fitness directly guides linkage learning. If a block of parameters must move together to be fast, the survivors share it, keeping its Mutual Information high so UPGMA can group it.
-- **Balanced Leader Clustering**: Clusters the selected set by structural Hamming distance to maintain separate linkage models for structurally distinct basins, instead of averaging them into one dominant tree.
-- **Rank-based Mutual Information**: Calculates per-cluster, rank-based (ordinal) Mutual Information followed by UPGMA hierarchical clustering into Family-of-Subsets (FOS) with a spurious-linkage guard (`MI <= 1e-6`).
-- **Multi-Niche Seeding (Knowledge Transfer)**: Injects the entire Global Hall of Fame into newly spawned larger populations to give them a massive, diverse head start.
-- **Interleaved Multi-Start (IMS)**: Parameter-less population sizing. Spawns concurrent populations of increasing sizes (4, 8, 16...) and interleaves them.
-- **Strict Forced Improvement (FI)**: If an individual stagnates, it is forced to mix with its closest elite. If it still fails, it is randomized.
-- **Descending Stratified Initialization**: Intelligently seeds new populations by testing the largest valid block sizes first, preventing wasted budget.
-- **Layout Sharing & Competitive Baselines**: Reuses row-major C configs as baselines for col-major C runs, racing them against input files to halve the budget.
-- **Stagnation Termination**: Terminates small populations that bounce between local optima, reallocating the evaluation budget to larger, exploratory populations.
+- **Smart Predictions Instead of Brute Force**: A Genetic Algorithm proposes new configuration ideas by mixing the best candidates found so far. Before wasting time actually compiling and benchmarking them on the GPU, a Random Forest model (the "surrogate") predicts how fast they will be. Only the ideas the model thinks are genuinely promising are benchmarked.
+- **Keeping Things Diverse (Crowding)**: To avoid getting stuck in a "local maximum", the algorithm makes sure to keep a diverse set of good configurations across different structural families, preventing it from converging on just one idea too early.
 
 #### **Config file naming**
 Tuned configs are stored per-arch per-type-group:
@@ -115,7 +106,7 @@ Tuned configs are stored per-arch per-type-group:
 
 Place these files in `rocm_wmma_gemm/config/` before building.
 
-To run the tuner:
+#### **Running the Tuner**
 ```bash
 cd build
 
@@ -143,7 +134,7 @@ python3 tune.py --seed 123
 # Resume tuning using an existing config as a baseline
 python3 tune.py --input gemm_config_gfx1151_f16.json
 
-# Force overwrite existing configs (don't use them as baseline)
+# Force overwrite existing configs (don't use them as a baseline)
 python3 tune.py --input gemm_config_gfx1151_f16.json --overwrite
 
 # Custom output file
@@ -151,25 +142,28 @@ python3 tune.py --output my_config.json
 ```
 
 ### Configuration Racing
-The library includes a racing tool (`race.py`) to competitively compare kernel configurations against each other and verify the best performer.
+GPUs are incredibly sensitive to heat. When comparing two configurations back-to-back, thermal throttling can easily make the second one look slower just because the GPU warmed up during the first test.
+
+The `race.py` script exists to solve this by **interleaving evaluations**. By bouncing back and forth between two configurations, it handles hardware noise and temperature fluctuations fairly, ensuring that the fastest configuration actually wins.
 
 #### **Racing Modes**
-- **File vs File Racing**: Compares two configuration JSON files and outputs a merged configuration containing only the best performing configs.
-- **Cross-Layout Sanity Check**: For a given matrix size and A/B layout, verifies if the row-major C configuration is genuinely faster than the column-major C configuration (and vice versa) by evaluating both on both output layouts.
+- **File vs File Racing**: Compares two configuration files head-to-head and spits out a new merged file containing only the absolute best performers.
+- **Cross-Layout Sanity Check**: For a specific matrix size and layout, it checks whether your row-major configuration is *actually* faster than your column-major one by testing both on both layouts.
 
+#### **Running the Racer**
 ```bash
 cd build
 
-# Race two config files (saves best to gemm_config_raced.json)
+# Race two config files (saves the best to gemm_config_raced.json)
 python3 race.py --config1 gemm_config_gfx1151_f16.json --config2 other_config.json
 
 # Race float accumulator configs
 python3 race.py --config1 gemm_config_gfx1151_f32.json --config2 other_f32.json --type f32_f16
 
-# Cross-layout sanity check
+# Run a cross-layout sanity check
 python3 race.py --config1 gemm_config_gfx1151_f16.json --cross-check
 
-# Adjust number of benchmark repetitions (default: 5)
+# Adjust the number of benchmark rounds to combat noise (default: 5)
 python3 race.py --config1 config1.json --config2 config2.json --repeats 10
 
 # Custom output file
@@ -199,7 +193,8 @@ bash generate_report.sh --wmma-bin ../build/benchmark/bench_half_half --rocblas-
 1. Add batched unit tests.
 2. Tune and add config files for float accumulator types (`f32_f16`, `f32_bf16`).
 3. Add int4/int8 calls; after that test and tune for these new types.
-4. Explore further optimizations (e.g. Stream-K).
+4. Try to optimize row+col layouts for gfx1151 further (gfx1100 performance is fine).
+4. Explore Stream-K.
 5. RDNA4 support — the 32×8 fragment shape changes the lane→element mapping.
 
 ## License

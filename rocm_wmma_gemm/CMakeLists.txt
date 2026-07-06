@@ -8,8 +8,9 @@ foreach(GPU_TARGET ${WMMA_GPU_TARGETS})
     set(ARCH_GEN_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/include_${GPU_TARGET}/rocm_wmma_gemm/kernel)
     set(ARCH_GEN_KERNEL  ${CMAKE_CURRENT_BINARY_DIR}/src/kernel_inst_${GPU_TARGET})
 
-    file(REMOVE_RECURSE ${ARCH_GEN_INCLUDE})
-    file(REMOVE_RECURSE ${ARCH_GEN_KERNEL})
+    # Directories are created if missing but NOT wiped: generate_config.py writes each
+    # file only when its contents change and prunes stale kernels itself, so unchanged
+    # kernels keep their mtime and only genuinely changed configs are recompiled.
     file(MAKE_DIRECTORY ${ARCH_GEN_INCLUDE})
     file(MAKE_DIRECTORY ${ARCH_GEN_KERNEL})
 

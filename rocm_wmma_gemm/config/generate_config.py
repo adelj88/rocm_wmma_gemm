@@ -28,9 +28,9 @@ def load_configs(f16_config_file, f32_config_file=None):
         c = conf['config']
         unique_configs.add((c['warps_m'], c['warps_n'],
                             c['warp_tile_m'], c['warp_tile_n'],
-                            c['swizzle'], c['bits']))
+                            c['k_slices'], c['swizzle'], c['bits']))
 
-    default_configs = [(4, 4, 4, 4, 8, 256)]
+    default_configs = [(4, 4, 4, 4, 1, 8, 256)]
     for dc in default_configs:
         if dc not in unique_configs:
             unique_configs.add(dc)
@@ -57,7 +57,7 @@ def generate_config_header(f16_config_file, output_file, f32_config_file=None):
         c = conf['config']
         config_tuple = (c['warps_m'], c['warps_n'],
                         c['warp_tile_m'], c['warp_tile_n'],
-                        c['swizzle'], c['bits'])
+                        c['k_slices'], c['swizzle'], c['bits'])
         config_idx = unique_configs.index(config_tuple)
         size_layout_configs.setdefault((M, N, K), {})[(type_group, layout_key)] = config_idx
 
@@ -101,6 +101,7 @@ struct gemm_params
     int warps_n;
     int warp_tile_m;
     int warp_tile_n;
+    int k_slices;
     int swizzle;
     int bits;
 }};
@@ -108,17 +109,17 @@ struct gemm_params
 namespace detail
 {{
     // Kernel configuration tuple
-    using kernel_config = std::tuple<int, int, int, int, int, int>;
+    using kernel_config = std::tuple<int, int, int, int, int, int, int>;
 
     // All unique kernel configurations
     static constexpr std::array<kernel_config, KERNEL_VARIANTS> kernel_configs = {{
 """
 
     # Generate config array
-    for i, (wm, wn, wtm, wtn, swizzle, bits) in enumerate(unique_configs):
-        code += f"        std::tuple<int, int, int, int, int, int>{{{wm}, {wn}, {wtm}, {wtn}, {swizzle}, {bits}}}"
+    for i, (wm, wn, wtm, wtn, k_slices, swizzle, bits) in enumerate(unique_configs):
+        code += f"        std::tuple<int, int, int, int, int, int, int>{{{wm}, {wn}, {wtm}, {wtn}, {k_slices}, {swizzle}, {bits}}}"
         code += "," if i < len(unique_configs) - 1 else ""
-        code += f" // Config {i}: warps({wm},{wn}) tiles({wtm},{wtn}) swizzle({swizzle}) bits({bits})\n"
+        code += f" // Config {i}: warps({wm},{wn}) tiles({wtm},{wtn}) k_slices({k_slices}) swizzle({swizzle}) bits({bits})\n"
 
     code += f"""    }};
 
@@ -298,7 +299,8 @@ constexpr gemm_params get_gemm_params(size_t m, size_t n, size_t k,
         std::get<2>(config),
         std::get<3>(config),
         std::get<4>(config),
-        std::get<5>(config)
+        std::get<5>(config),
+        std::get<6>(config)
     };
 }
 
@@ -306,8 +308,30 @@ constexpr gemm_params get_gemm_params(size_t m, size_t n, size_t k,
 
 #endif // ROCM_WMMA_GEMM_CONFIG_GENERATED_HPP"""
 
-    with open(output_file, 'w') as f:
-        f.write(code)
+    write_if_changed(Path(output_file), code)
+
+
+def config_signature(config_tuple, layout_str):
+    """Build a stable identity string for a (config, layout) from its parameter values.
+    Used for both filenames and getter symbols so a kernel keeps the same identity
+    regardless of its position in the config list. Only genuinely new or changed
+    configs churn; inserting or reordering others leaves their files untouched."""
+    wm, wn, wtm, wtn, k_slices, swizzle, bits = config_tuple
+    return f"w{wm}x{wn}_t{wtm}x{wtn}_k{k_slices}_s{swizzle}_b{bits}_{layout_str}"
+
+
+def write_if_changed(filepath, content):
+    """Write content only when it differs from what's on disk, so unchanged files keep
+    their mtime and the build system does not recompile them. Returns True if written."""
+    if filepath.exists() and filepath.read_text() == content:
+        return False
+    filepath.write_text(content)
+    return True
+
+
+def layout_str_of(layout):
+    """Three-letter layout tag, e.g. row/col/col -> 'rcc'."""
+    return f"{layout['A'][0]}{layout['B'][0]}{layout['C'][0]}"
 
 
 def generate_kernel_sources(f16_config_file, output_dir, f32_config_file=None):
@@ -329,42 +353,36 @@ def generate_kernel_sources(f16_config_file, output_dir, f32_config_file=None):
 
     seen_combinations = set()
     file_list = []
-    file_index = 0  # Each file covers one (config, layout); aligned=file_index, unaligned=file_index+1
+    written = 0
 
     for conf in config['configurations']:
         cfg = conf['config']
         layout = conf['layout']
         range_info = conf['range']
 
-        config_key = (
+        config_tuple = (
             cfg['warps_m'], cfg['warps_n'],
             cfg['warp_tile_m'], cfg['warp_tile_n'],
-            cfg['swizzle'],
-            cfg['bits'],
-            layout['A'], layout['B'], layout['C']
+            cfg['k_slices'], cfg['swizzle'], cfg['bits']
         )
+        layout_key = (layout['A'], layout['B'], layout['C'])
 
-        if config_key in seen_combinations:
+        if (config_tuple, layout_key) in seen_combinations:
             continue
-        seen_combinations.add(config_key)
+        seen_combinations.add((config_tuple, layout_key))
 
-        wm, wn, wtm, wtn, swizzle_val, bits = config_key[:6]
-        layout_a, layout_b, layout_c = config_key[6:]
-        layout_str = f"{layout_a[0]}{layout_b[0]}{layout_c[0]}"
+        wm, wn, wtm, wtn, k_slices, swizzle_val, bits = config_tuple
+        layout_a, layout_b, layout_c = layout_key
+        layout_str = layout_str_of(layout)
+        sig        = config_signature(config_tuple, layout_str)
 
-        # One file holds both aligned and unaligned; indices are file_index (aligned)
-        # and file_index+1 (unaligned) so the lookup table mapping is unchanged.
-        aligned_idx   = file_index
-        unaligned_idx = file_index + 1
-
-        filename = f"kernel_inst_{file_index}.cpp"
+        filename = f"kernel_inst_{sig}.cpp"
         filepath = output_path / filename
         file_list.append(filename)
 
         code = f"""// Auto-generated kernel instantiation file - DO NOT EDIT
-// Config: warps({wm},{wn}) tiles({wtm},{wtn}) swizzle({swizzle_val}) bits({bits})
+// Config: warps({wm},{wn}) tiles({wtm},{wtn}) k_slices({k_slices}) swizzle({swizzle_val}) bits({bits})
 // Layout: A={layout_a}, B={layout_b}, C={layout_c}
-// Size hint: {range_info['M']}x{range_info['N']}x{range_info['K']}
 
 #include <rocm_wmma_gemm/kernel/kernel.hpp>
 
@@ -376,41 +394,43 @@ namespace rocm_wmma_gemm
             t_name = t_type.replace('__hip_bfloat16', 'bf16').replace('half', 'f16').replace('float', 'f32')
             u_name = u_type.replace('__hip_bfloat16', 'bf16').replace('half', 'f16').replace('float', 'f32')
 
-            code += f"""extern "C" void* get_kernel_inst_{aligned_idx}_{t_name}_{u_name}_{layout_str}_aligned() {{
+            code += f"""extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_aligned() {{
     return (void*)&kernel_gemm_impl<{t_type}, {u_type},
         m_layout::{layout_c}, m_layout::{layout_a}, m_layout::{layout_b},
-        {wm}, {wn}, {wtm}, {wtn}, {swizzle_val}, {bits}, 1>::run;
+        {wm}, {wn}, {wtm}, {wtn}, {k_slices}, {swizzle_val}, {bits}, 1>::run;
 }}
 
-extern "C" void* get_kernel_inst_{unaligned_idx}_{t_name}_{u_name}_{layout_str}_unaligned() {{
+extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned() {{
     return (void*)&kernel_gemm_impl<{t_type}, {u_type},
         m_layout::{layout_c}, m_layout::{layout_a}, m_layout::{layout_b},
-        {wm}, {wn}, {wtm}, {wtn}, {swizzle_val}, {bits}, 0>::run;
+        {wm}, {wn}, {wtm}, {wtn}, {k_slices}, {swizzle_val}, {bits}, 0>::run;
 }}
 
 """
 
         code += """} // namespace rocm_wmma_gemm
 """
-        with open(filepath, 'w') as f:
-            f.write(code)
+        if write_if_changed(filepath, code):
+            written += 1
 
-        file_index += 2  # Reserve two logical indices per file (aligned + unaligned)
+    # Prune stale kernel files from previous generations that no longer match any config.
+    keep = set(file_list)
+    removed = 0
+    for stale in output_path.glob("kernel_inst_*.cpp"):
+        if stale.name not in keep:
+            stale.unlink()
+            removed += 1
 
     filelist_path = output_path / "kernel_sources.txt"
-    with open(filelist_path, 'w') as f:
-        for filename in file_list:
-            f.write(f"{filename}\n")
+    write_if_changed(filelist_path, "".join(f"{name}\n" for name in file_list))
 
+    cmake_lines = ["# Auto-generated list of kernel source files\n", "set(KERNEL_INST_SOURCES\n"]
+    cmake_lines += [f"    {output_path}/{name}\n" for name in file_list]
+    cmake_lines.append(")\n")
     cmake_file = output_path / "kernel_sources.cmake"
-    with open(cmake_file, 'w') as f:
-        f.write("# Auto-generated list of kernel source files\n")
-        f.write("set(KERNEL_INST_SOURCES\n")
-        for filename in file_list:
-            f.write(f"    {output_path}/{filename}\n")
-        f.write(")\n")
+    write_if_changed(cmake_file, "".join(cmake_lines))
 
-    print(f"Generated {len(file_list)} kernel source files (each contains aligned + unaligned variants)")
+    print(f"Kernel sources: {len(file_list)} total, {written} written/updated, {removed} pruned")
 
     generate_kernel_lookup(f16_config_file, output_path, file_list, f32_config_file)
 
@@ -426,10 +446,10 @@ def generate_kernel_lookup(f16_config_file, output_dir, file_list, f32_config_fi
         cfg = conf['config']
         unique_configs_set.add((cfg['warps_m'], cfg['warps_n'],
                                 cfg['warp_tile_m'], cfg['warp_tile_n'],
-                                cfg['swizzle'],
-                                cfg['bits']))
+                                cfg['k_slices'],
+                                cfg['swizzle'], cfg['bits']))
 
-    default_configs = [(4, 4, 4, 4, 8, 256)]
+    default_configs = [(4, 4, 4, 4, 1, 8, 256)]
     for dc in default_configs:
         if dc not in unique_configs_set:
             unique_configs_set.add(dc)
@@ -455,30 +475,28 @@ def generate_kernel_lookup(f16_config_file, output_dir, file_list, f32_config_fi
         ('col_major', 'col_major', 'col_major', 'ccc'),
     ]
 
-    # Build mapping from (config_tuple, layout_tuple) -> (aligned_file_idx, unaligned_file_idx)
-    config_layout_to_files = {}
+    # Build mapping from (config_tuple, layout_tuple) -> signature string.
+    # Signature-based identity keeps getter symbols stable across config insert/reorder.
+    config_layout_to_sig = {}
     seen_combinations = set()
-    file_index = 0
 
     for conf, _ in all_confs:
         cfg = conf['config']
         layout = conf['layout']
 
-        config_key = (
+        config_tuple = (
             cfg['warps_m'], cfg['warps_n'],
             cfg['warp_tile_m'], cfg['warp_tile_n'],
-            cfg['swizzle'], cfg['bits'],
-            layout['A'], layout['B'], layout['C']
+            cfg['k_slices'], cfg['swizzle'], cfg['bits']
         )
-
-        if config_key in seen_combinations:
-            continue
-        seen_combinations.add(config_key)
-
-        config_tuple = config_key[:6]
         layout_tuple = (layout['A'], layout['B'], layout['C'])
-        config_layout_to_files[(config_tuple, layout_tuple)] = (file_index, file_index + 1)
-        file_index += 2
+
+        if (config_tuple, layout_tuple) in seen_combinations:
+            continue
+        seen_combinations.add((config_tuple, layout_tuple))
+
+        config_layout_to_sig[(config_tuple, layout_tuple)] = config_signature(
+            config_tuple, layout_str_of(layout))
 
     filepath = output_dir / "kernel_lookup.cpp"
 
@@ -492,11 +510,10 @@ namespace rocm_wmma_gemm
 """
 
     # Forward declare all getters
-    for (config_tuple, layout_tuple), (aligned_idx, unaligned_idx) in config_layout_to_files.items():
-        layout_str = next(ls for la, lb, lc, ls in layouts if (la, lb, lc) == layout_tuple)
+    for (config_tuple, layout_tuple), sig in config_layout_to_sig.items():
         for _, _, t_name, u_name in type_pairs:
-            code += f'extern "C" void* get_kernel_inst_{aligned_idx}_{t_name}_{u_name}_{layout_str}_aligned();\n'
-            code += f'extern "C" void* get_kernel_inst_{unaligned_idx}_{t_name}_{u_name}_{layout_str}_unaligned();\n'
+            code += f'extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_aligned();\n'
+            code += f'extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned();\n'
 
     code += f"""
 // Static kernel lookup table: [config_idx][type_idx][layout_idx][alignment_idx]
@@ -508,7 +525,7 @@ static void* kernel_table[{num_configs}][4][8][2] = {{
 """
 
     for config_idx, config_tuple in enumerate(unique_configs):
-        code += f"    // Config {config_idx}: warps({config_tuple[0]},{config_tuple[1]}) tiles({config_tuple[2]},{config_tuple[3]}) swizzle({config_tuple[4]}) bits({config_tuple[5]})\n"
+        code += f"    // Config {config_idx}: warps({config_tuple[0]},{config_tuple[1]}) tiles({config_tuple[2]},{config_tuple[3]}) k_slices({config_tuple[4]}) swizzle({config_tuple[5]}) bits({config_tuple[6]})\n"
         code += "    {\n"
 
         for type_idx, (_, _, t_name, u_name) in enumerate(type_pairs):
@@ -519,10 +536,10 @@ static void* kernel_table[{num_configs}][4][8][2] = {{
                 key = (config_tuple, layout_tuple)
 
                 code += "{"
-                if key in config_layout_to_files:
-                    aligned_idx, unaligned_idx = config_layout_to_files[key]
-                    code += f"get_kernel_inst_{unaligned_idx}_{t_name}_{u_name}_{layout_str}_unaligned(), "
-                    code += f"get_kernel_inst_{aligned_idx}_{t_name}_{u_name}_{layout_str}_aligned()"
+                if key in config_layout_to_sig:
+                    sig = config_layout_to_sig[key]
+                    code += f"get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned(), "
+                    code += f"get_kernel_inst_{sig}_{t_name}_{u_name}_aligned()"
                 else:
                     code += "nullptr, nullptr"
                 code += "}"
@@ -550,8 +567,7 @@ void* lookup_kernel(size_t config_idx, size_t type_idx, size_t layout_idx, size_
 } // namespace rocm_wmma_gemm
 """
 
-    with open(filepath, 'w') as f:
-        f.write(code)
+    write_if_changed(filepath, code)
 
     print(f"Generated kernel lookup table in {filepath}")
 

@@ -28,39 +28,198 @@
 namespace rocm_wmma_gemm
 {
 
-template<typename V, typename T>
-static __forceinline__ __device__ const V& fast_load(const T* buffer, int idx)
-{
-    return *reinterpret_cast<const V*>(reinterpret_cast<const char*>(buffer)
-                                       + static_cast<unsigned int>(idx)
-                                             * static_cast<unsigned int>(sizeof(T)));
-}
+/**
+ * @brief OOB-clamped buffer load/store SRD configuration for gfx11/12.
+ */
+static constexpr unsigned buffer_rsrc_config = 0x31004000u;
 
-template<typename V, typename T>
-static __forceinline__ __device__ void fast_store(T* buffer, int idx, const V& value)
+/**
+ * @brief Creates a 128-bit buffer resource descriptor with OOB clamping.
+ *
+ * @param ptr Base pointer for the buffer.
+ * @param num_bytes Total allocation size in bytes for bounds checking.
+ * @return 128-bit SRD for raw buffer instructions.
+ */
+static __device__ __forceinline__ __amdgpu_buffer_rsrc_t make_buffer_rsrc(const void* ptr,
+                                                                          unsigned    num_bytes)
 {
-    *reinterpret_cast<V*>(reinterpret_cast<char*>(buffer)
-                          + static_cast<unsigned int>(idx) * static_cast<unsigned int>(sizeof(T)))
-        = value;
+    return __builtin_amdgcn_make_buffer_rsrc(const_cast<void*>(ptr),
+                                             0,
+                                             num_bytes,
+                                             static_cast<int>(buffer_rsrc_config));
 }
 
 /**
- * @brief Stores a block of data from shared memory (LDS) to global memory for column-major layout.
+ * @brief Unified helper for vectorized buffer loads.
  *
- * @tparam ACCESS The layout of the matrix being accessed.
- * @tparam MAX_BITS Maximum bits for vectorized store operations.
+ * @tparam V Vectorized data type.
+ * @param rsrc Resource descriptor with clamped bounds.
+ * @param byte_offset Flat byte offset from the buffer base.
+ * @return The loaded vector (zero-padded if out of bounds).
+ */
+template<typename V>
+static __device__ __forceinline__ V buffer_load(__amdgpu_buffer_rsrc_t rsrc, int byte_offset)
+{
+    if constexpr(sizeof(V) == 32)
+    {
+        V     result;
+        char* res_ptr = reinterpret_cast<char*>(&result);
+        using part_t  = float __attribute__((ext_vector_type(4)));
+
+        part_t raw0 = __builtin_amdgcn_raw_buffer_load_b128(rsrc, byte_offset, 0, 0);
+        part_t raw1 = __builtin_amdgcn_raw_buffer_load_b128(rsrc, byte_offset + 16, 0, 0);
+
+        __builtin_memcpy(res_ptr, &raw0, 16);
+        __builtin_memcpy(res_ptr + 16, &raw1, 16);
+        return result;
+    }
+    else if constexpr(sizeof(V) == 24)
+    {
+        V     result;
+        char* res_ptr = reinterpret_cast<char*>(&result);
+        using part_t  = float __attribute__((ext_vector_type(3)));
+
+        part_t raw0 = __builtin_amdgcn_raw_buffer_load_b96(rsrc, byte_offset, 0, 0);
+        part_t raw1 = __builtin_amdgcn_raw_buffer_load_b96(rsrc, byte_offset + 12, 0, 0);
+
+        __builtin_memcpy(res_ptr, &raw0, 12);
+        __builtin_memcpy(res_ptr + 12, &raw1, 12);
+        return result;
+    }
+    else if constexpr(sizeof(V) == 16)
+    {
+        using payload_t = float __attribute__((ext_vector_type(4)));
+        payload_t raw   = __builtin_amdgcn_raw_buffer_load_b128(rsrc, byte_offset, 0, 0);
+        V         result;
+        __builtin_memcpy(&result, &raw, 16);
+        return result;
+    }
+    else if constexpr(sizeof(V) == 12)
+    {
+        using payload_t = float __attribute__((ext_vector_type(3)));
+        payload_t raw   = __builtin_amdgcn_raw_buffer_load_b96(rsrc, byte_offset, 0, 0);
+        V         result;
+        __builtin_memcpy(&result, &raw, 12);
+        return result;
+    }
+    else if constexpr(sizeof(V) == 8)
+    {
+        using payload_t = float __attribute__((ext_vector_type(2)));
+        payload_t raw   = __builtin_amdgcn_raw_buffer_load_b64(rsrc, byte_offset, 0, 0);
+        V         result;
+        __builtin_memcpy(&result, &raw, 8);
+        return result;
+    }
+    else
+    {
+        static_assert(sizeof(V) == 4);
+        float raw = __builtin_amdgcn_raw_buffer_load_b32(rsrc, byte_offset, 0, 0);
+        V     result;
+        __builtin_memcpy(&result, &raw, 4);
+        return result;
+    }
+}
+
+/**
+ * @brief Unified helper for vectorized buffer stores.
+ *
+ * @tparam V Vectorized data type.
+ * @param rsrc Resource descriptor with clamped bounds.
+ * @param byte_offset Flat byte offset from the buffer base.
+ * @param value The vector to store.
+ */
+template<typename V>
+static __device__ __forceinline__ void
+    buffer_store(__amdgpu_buffer_rsrc_t rsrc, int byte_offset, const V& value)
+{
+    if constexpr(sizeof(V) == 32)
+    {
+        using part_t = unsigned int __attribute__((ext_vector_type(4)));
+        part_t      p0, p1;
+        const char* val_ptr = reinterpret_cast<const char*>(&value);
+        __builtin_memcpy(&p0, val_ptr, 16);
+        __builtin_memcpy(&p1, val_ptr + 16, 16);
+
+        __builtin_amdgcn_raw_buffer_store_b128(p0, rsrc, byte_offset, 0, 0);
+        __builtin_amdgcn_raw_buffer_store_b128(p1, rsrc, byte_offset + 16, 0, 0);
+    }
+    else if constexpr(sizeof(V) == 24)
+    {
+        using part_t = unsigned int __attribute__((ext_vector_type(3)));
+        part_t      p0, p1;
+        const char* val_ptr = reinterpret_cast<const char*>(&value);
+        __builtin_memcpy(&p0, val_ptr, 12);
+        __builtin_memcpy(&p1, val_ptr + 12, 12);
+
+        __builtin_amdgcn_raw_buffer_store_b96(p0, rsrc, byte_offset, 0, 0);
+        __builtin_amdgcn_raw_buffer_store_b96(p1, rsrc, byte_offset + 12, 0, 0);
+    }
+    else if constexpr(sizeof(V) == 16)
+    {
+        using payload_t = unsigned int __attribute__((ext_vector_type(4)));
+        payload_t p;
+        __builtin_memcpy(&p, &value, 16);
+        __builtin_amdgcn_raw_buffer_store_b128(p, rsrc, byte_offset, 0, 0);
+    }
+    else if constexpr(sizeof(V) == 12)
+    {
+        using payload_t = unsigned int __attribute__((ext_vector_type(3)));
+        payload_t p;
+        __builtin_memcpy(&p, &value, 12);
+        __builtin_amdgcn_raw_buffer_store_b96(p, rsrc, byte_offset, 0, 0);
+    }
+    else if constexpr(sizeof(V) == 8)
+    {
+        using payload_t = unsigned int __attribute__((ext_vector_type(2)));
+        payload_t p;
+        __builtin_memcpy(&p, &value, 8);
+        __builtin_amdgcn_raw_buffer_store_b64(p, rsrc, byte_offset, 0, 0);
+    }
+    else
+    {
+        static_assert(sizeof(V) == 4);
+        unsigned int p;
+        __builtin_memcpy(&p, &value, 4);
+        __builtin_amdgcn_raw_buffer_store_b32(p, rsrc, byte_offset, 0, 0);
+    }
+}
+
+/**
+ * @brief Byte-exact vector type selector.
+ *
+ * `ext_vector_type` rounds a vector's size/alignment up to a power-of-two element
+ * count, so non-power-of-2 widths (e.g. 6 for b96, 12 for b192) get a padded
+ * `sizeof` larger than their real byte payload. That padding both misroutes the
+ * `sizeof(V)` dispatch in buffer_load/buffer_store and makes register->LDS stores
+ * overwrite neighboring cells. For power-of-2 widths we keep the native vector
+ * type (single-instruction stores); for the rest we use a plain array aggregate
+ * whose `sizeof` is exactly `W * sizeof(B)`.
+ */
+template<class B, int W, bool IS_POW2 = ((W & (W - 1)) == 0)>
+struct load_vector
+{
+    using type = B __attribute__((ext_vector_type(W)));
+};
+
+template<class B, int W>
+struct load_vector<B, W, false>
+{
+    struct type
+    {
+        B data[W];
+    };
+};
+
+/**
+ * @brief Stores shared memory (LDS) tile blocks out to global memory.
+ *
+ * @tparam ACCESS The layout of the matrix being written to.
+ * @tparam MAX_BITS Maximum bit-width for vectorized store operations.
  * @tparam BLOCK_SIZE Number of threads in the block.
  * @tparam BLOCK_M Number of rows in the block.
  * @tparam BLOCK_N Number of columns in the block.
+ * @tparam IS_ALIGNED True if the matrix dimensions are aligned to the vector width.
  * @tparam T The data type of the matrix elements.
- *
- * @param output Pointer to the global memory destination.
- * @param input Pointer to the shared memory source.
- * @param row The starting row in the global matrix.
- * @param col The starting column in the global matrix.
- * @param M Number of rows in the global matrix.
- * @param N Number of columns in the global matrix.
- * @param tid Thread ID within the block.
  */
 template<m_layout ACCESS,
          int      MAX_BITS,
@@ -69,276 +228,225 @@ template<m_layout ACCESS,
          int      BLOCK_N,
          bool     IS_ALIGNED,
          class T>
-__device__ __forceinline__ auto
-    load_shared_to_global(T* output, T* input, int row, int col, int M, int N, int tid) ->
-    typename std::enable_if<ACCESS == m_layout::col_major, void>::type
+class shared_to_global_store
 {
-    constexpr int min_block_dim   = (BLOCK_M < BLOCK_N) ? BLOCK_M : BLOCK_N;
-    constexpr int min_block_bytes = min_block_dim * sizeof(T);
+    static constexpr int contig_dim   = (ACCESS == m_layout::row_major) ? BLOCK_N : BLOCK_M;
+    static constexpr int iter_dim     = (ACCESS == m_layout::row_major) ? BLOCK_M : BLOCK_N;
+    static constexpr int contig_bytes = contig_dim * sizeof(T);
+    static constexpr int max_bytes    = MAX_BITS / 8;
 
-    constexpr int element_alignment = min_block_bytes / sizeof(T);
-    constexpr int calculated_width  = element_alignment & (-element_alignment);
-    constexpr int max_bytes         = MAX_BITS / 8;
-    constexpr int max_vector_width  = max_bytes / sizeof(T);
-    constexpr int actual_load_width
-        = (calculated_width > max_vector_width) ? max_vector_width : calculated_width;
+    static constexpr bool is_m_pow2        = (BLOCK_M & (BLOCK_M - 1)) == 0;
+    static constexpr bool is_n_pow2        = (BLOCK_N & (BLOCK_N - 1)) == 0;
+    static constexpr bool is_non_pow2_tile = !is_m_pow2 || !is_n_pow2;
 
-    using type                 = typename type_selector<T>::type;
-    using vector_type          = type __attribute__((ext_vector_type(actual_load_width)));
-    constexpr int vector_width = (sizeof(vector_type) / sizeof(T));
-
-    constexpr int total_elements        = BLOCK_M * BLOCK_N;
-    constexpr int total_vectors         = total_elements / vector_width;
-    constexpr int vectors_per_thread    = (total_vectors + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    constexpr int guaranteed_iterations = total_vectors / BLOCK_SIZE;
-    constexpr int remainder_iterations  = vectors_per_thread - guaranteed_iterations;
-
-    const int base_idx  = tid * vector_width;
-    const int base_lcol = base_idx / BLOCK_M;
-    const int base_lrow = base_idx % BLOCK_M;
-    const int base_grow = row + base_lrow;
-
-    constexpr int col_stride    = BLOCK_SIZE * vector_width / BLOCK_M;
-    const int     gstore_stride = col_stride * M;
-
-    int curr_gcol   = col + base_lcol;
-    int curr_gstore = curr_gcol * M + base_grow;
-    int curr_sload  = base_idx;
-
-    // Iterations guaranteed to have valid LDS data — no LDS-bounds check needed.
-    auto store_vector_unchecked = [&]<size_t>()
+    static constexpr int vector_bytes = []() constexpr
     {
-        if constexpr(IS_ALIGNED)
+        constexpr auto fits = [](int vb) constexpr -> bool
         {
-            fast_store<vector_type>(output,
-                                    curr_gstore,
-                                    *reinterpret_cast<const vector_type*>(input + curr_sload));
+            if(vb > max_bytes)
+            {
+                return false;
+            }
+            if((contig_bytes % vb) != 0)
+            {
+                return false;
+            }
+            return true;
+        };
+
+        if constexpr(is_non_pow2_tile && fits(24))
+        {
+            return 24;
+        }
+        else if constexpr(is_non_pow2_tile && fits(12))
+        {
+            return 12;
+        }
+        else if constexpr(fits(32))
+        {
+            return 32;
+        }
+        else if constexpr(fits(16))
+        {
+            return 16;
+        }
+        else if constexpr(fits(12))
+        {
+            return 12;
+        }
+        else if constexpr(fits(8))
+        {
+            return 8;
+        }
+        else if constexpr(fits(4))
+        {
+            return 4;
         }
         else
         {
-            if(curr_gcol < N && (base_grow + vector_width - 1) < M)
-            {
-                fast_store<vector_type>(output,
-                                        curr_gstore,
-                                        *reinterpret_cast<const vector_type*>(input + curr_sload));
-            }
-            else if(curr_gcol < N)
-            {
-                const int valid = M - base_grow;
-                for(int v = 0; v < valid; ++v)
-                {
-                    fast_store<T>(output, curr_gstore + v, input[curr_sload + v]);
-                }
-            }
+            return 2;
         }
-        curr_gcol += col_stride;
-        curr_gstore += gstore_stride;
-        curr_sload += BLOCK_SIZE * vector_width;
-    };
+    }();
 
-    // Remainder iterations: some threads have no valid LDS data (when total_vectors
-    // is not a multiple of BLOCK_SIZE). Guard against reading past the LDS tile.
-    auto store_vector_checked = [&]<size_t>()
+    static constexpr int actual_load_width = vector_bytes / sizeof(T);
+
+    using type                        = typename type_selector<T>::type;
+    using vector_type                 = typename load_vector<type, actual_load_width>::type;
+    static constexpr int vector_width = actual_load_width;
+
+    static constexpr int total_elements        = BLOCK_M * BLOCK_N;
+    static constexpr int total_vectors         = total_elements / vector_width;
+    static constexpr int vectors_per_thread    = (total_vectors + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    static constexpr int guaranteed_iterations = total_vectors / BLOCK_SIZE;
+    static constexpr int remainder_iterations  = vectors_per_thread - guaranteed_iterations;
+
+    static constexpr int step_elems = BLOCK_SIZE * vector_width;
+    static constexpr int iter_inc   = step_elems / contig_dim;
+    static constexpr int off_inc    = step_elems % contig_dim;
+
+    __amdgpu_buffer_rsrc_t out_rsrc_;
+    T*                     output_;
+
+public:
+    /**
+     * @brief Constructs the store helper and initializes the buffer SRD.
+     *
+     * @param output Base pointer to the global memory destination.
+     * @param alloc_elems Total elements in the global matrix for OOB clamping.
+     */
+    __device__ __forceinline__ shared_to_global_store(T* output, unsigned alloc_elems)
+        : out_rsrc_(make_buffer_rsrc(output, alloc_elems * static_cast<unsigned>(sizeof(T))))
+        , output_(output)
+    {}
+
+    /**
+     * @brief Copies a block of data from LDS to global memory.
+     *
+     * @param input Pointer to the shared memory source tile.
+     * @param row Starting row offset in the global matrix.
+     * @param col Starting col offset in the global matrix.
+     * @param M Number of rows in the global matrix.
+     * @param N Number of columns in the global matrix.
+     * @param tid Thread ID within the block.
+     */
+    __device__ __forceinline__ void store(const T* input, int row, int col, int M, int N, int tid)
     {
-        if(curr_gcol < col + BLOCK_N)
+        const int lead_dim   = (ACCESS == m_layout::row_major) ? N : M;
+        const int base_idx   = tid * vector_width;
+        int       liter      = base_idx / contig_dim;
+        int       lcontig    = base_idx % contig_dim;
+        int       curr_sload = base_idx;
+
+        int grow        = (ACCESS == m_layout::row_major) ? (row + liter) : (row + lcontig);
+        int gcol        = (ACCESS == m_layout::row_major) ? (col + lcontig) : (col + liter);
+        int curr_gstore = (ACCESS == m_layout::row_major) ? (grow * N + gcol) : (gcol * M + grow);
+
+        auto do_store = [&](int gstore, int sload, int local_grow, int local_gcol)
         {
+            const auto& val      = *reinterpret_cast<const vector_type*>(input + sload);
+            const int   byte_off = gstore * static_cast<int>(sizeof(T));
+
+            const int g_contig   = (ACCESS == m_layout::row_major) ? local_gcol : local_grow;
+            const int g_iter     = (ACCESS == m_layout::row_major) ? local_grow : local_gcol;
+            const int contig_max = (ACCESS == m_layout::row_major) ? N : M;
+            const int iter_max   = (ACCESS == m_layout::row_major) ? M : N;
+
             if constexpr(IS_ALIGNED)
             {
-                fast_store<vector_type>(output,
-                                        curr_gstore,
-                                        *reinterpret_cast<const vector_type*>(input + curr_sload));
+                buffer_store<vector_type>(out_rsrc_, byte_off, val);
             }
-            else
+            else if(g_iter < iter_max && (g_contig + vector_width - 1) < contig_max)
             {
-                if(curr_gcol < N && (base_grow + vector_width - 1) < M)
+                buffer_store<vector_type>(out_rsrc_, byte_off, val);
+            }
+            else if(g_iter < iter_max && g_contig < contig_max)
+            {
+                const int valid = contig_max - g_contig;
+                [&]<size_t... v>(std::index_sequence<v...>)
                 {
-                    fast_store<vector_type>(
-                        output,
-                        curr_gstore,
-                        *reinterpret_cast<const vector_type*>(input + curr_sload));
-                }
-                else if(curr_gcol < N)
+                    (((static_cast<int>(v) < valid) ? (void)(output_[gstore + static_cast<int>(v)]
+                                                             = input[sload + static_cast<int>(v)])
+                                                    : (void)0),
+                     ...);
+                }(std::make_index_sequence<vector_width>{});
+            }
+        };
+
+        auto store_vector_unchecked = [&]<size_t>()
+        {
+            const int local_grow
+                = (ACCESS == m_layout::row_major) ? (row + liter) : (row + lcontig);
+            const int local_gcol
+                = (ACCESS == m_layout::row_major) ? (col + lcontig) : (col + liter);
+            do_store(curr_gstore, curr_sload, local_grow, local_gcol);
+
+            curr_sload += step_elems;
+            curr_gstore += iter_inc * lead_dim;
+            liter += iter_inc;
+            if constexpr(off_inc != 0)
+            {
+                lcontig += off_inc;
+                curr_gstore += off_inc;
+                if(lcontig >= contig_dim)
                 {
-                    const int valid = M - base_grow;
-                    for(int v = 0; v < valid; ++v)
-                    {
-                        fast_store<T>(output, curr_gstore + v, input[curr_sload + v]);
-                    }
+                    lcontig -= contig_dim;
+                    liter += 1;
+                    curr_gstore += lead_dim - contig_dim;
                 }
             }
+        };
+
+        auto store_vector_checked = [&]<size_t>()
+        {
+            if(liter < iter_dim)
+            {
+                const int local_grow
+                    = (ACCESS == m_layout::row_major) ? (row + liter) : (row + lcontig);
+                const int local_gcol
+                    = (ACCESS == m_layout::row_major) ? (col + lcontig) : (col + liter);
+                do_store(curr_gstore, curr_sload, local_grow, local_gcol);
+            }
+
+            curr_sload += step_elems;
+            curr_gstore += iter_inc * lead_dim;
+            liter += iter_inc;
+            if constexpr(off_inc != 0)
+            {
+                lcontig += off_inc;
+                curr_gstore += off_inc;
+                if(lcontig >= contig_dim)
+                {
+                    lcontig -= contig_dim;
+                    liter += 1;
+                    curr_gstore += lead_dim - contig_dim;
+                }
+            }
+        };
+
+        if constexpr(guaranteed_iterations > 0)
+        {
+            [&]<size_t... i>(std::index_sequence<i...>) {
+                (store_vector_unchecked.template operator()<i>(), ...);
+            }(std::make_index_sequence<guaranteed_iterations>{});
         }
-        curr_gcol += col_stride;
-        curr_gstore += gstore_stride;
-        curr_sload += BLOCK_SIZE * vector_width;
-    };
 
-    if constexpr(guaranteed_iterations > 0)
-    {
-        [&]<size_t... i>(std::index_sequence<i...>) {
-            (store_vector_unchecked.template operator()<i>(), ...);
-        }(std::make_index_sequence<guaranteed_iterations>{});
+        if constexpr(remainder_iterations > 0)
+        {
+            [&]<size_t... i>(std::index_sequence<i...>) {
+                (store_vector_checked.template operator()<i>(), ...);
+            }(std::make_index_sequence<remainder_iterations>{});
+        }
     }
-
-    if constexpr(remainder_iterations > 0)
-    {
-        [&]<size_t... i>(std::index_sequence<i...>) {
-            (store_vector_checked.template operator()<i>(), ...);
-        }(std::make_index_sequence<remainder_iterations>{});
-    }
-}
+};
 
 /**
- * @brief Stores a block of data from shared memory (LDS) to global memory for row-major layout.
+ * @brief Prefetches global memory tile blocks into registers.
  *
- * @tparam ACCESS The layout of the matrix being accessed.
- * @tparam MAX_BITS Maximum bits for vectorized store operations.
- * @tparam BLOCK_SIZE Number of threads in the block.
- * @tparam BLOCK_M Number of rows in the block.
- * @tparam BLOCK_N Number of columns in the block.
- * @tparam T The data type of the matrix elements.
- *
- * @param output Pointer to the global memory destination.
- * @param input Pointer to the shared memory source.
- * @param row The starting row in the global matrix.
- * @param col The starting column in the global matrix.
- * @param M Number of rows in the global matrix.
- * @param N Number of columns in the global matrix.
- * @param tid Thread ID within the block.
- */
-template<m_layout ACCESS,
-         int      MAX_BITS,
-         int      BLOCK_SIZE,
-         int      BLOCK_M,
-         int      BLOCK_N,
-         bool     IS_ALIGNED,
-         class T>
-__device__ __forceinline__ auto
-    load_shared_to_global(T* output, T* input, int row, int col, int M, int N, int tid) ->
-    typename std::enable_if<ACCESS == m_layout::row_major, void>::type
-{
-    constexpr int min_block_dim   = (BLOCK_M < BLOCK_N) ? BLOCK_M : BLOCK_N;
-    constexpr int min_block_bytes = min_block_dim * sizeof(T);
-
-    constexpr int element_alignment = min_block_bytes / sizeof(T);
-    constexpr int calculated_width  = element_alignment & (-element_alignment);
-    constexpr int max_bytes         = MAX_BITS / 8;
-    constexpr int max_vector_width  = max_bytes / sizeof(T);
-    constexpr int actual_load_width
-        = (calculated_width > max_vector_width) ? max_vector_width : calculated_width;
-
-    using type                 = typename type_selector<T>::type;
-    using vector_type          = type __attribute__((ext_vector_type(actual_load_width)));
-    constexpr int vector_width = (sizeof(vector_type) / sizeof(T));
-
-    constexpr int total_elements        = BLOCK_M * BLOCK_N;
-    constexpr int total_vectors         = total_elements / vector_width;
-    constexpr int vectors_per_thread    = (total_vectors + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    constexpr int guaranteed_iterations = total_vectors / BLOCK_SIZE;
-    constexpr int remainder_iterations  = vectors_per_thread - guaranteed_iterations;
-
-    const int base_idx  = tid * vector_width;
-    const int base_lrow = base_idx / BLOCK_N;
-    const int base_lcol = base_idx % BLOCK_N;
-    const int base_gcol = col + base_lcol;
-
-    constexpr int row_stride    = BLOCK_SIZE * vector_width / BLOCK_N;
-    const int     gstore_stride = row_stride * N;
-
-    int curr_grow   = row + base_lrow;
-    int curr_gstore = curr_grow * N + base_gcol;
-    int curr_sload  = base_idx;
-
-    // Iterations guaranteed to have valid LDS data — no LDS-bounds check needed.
-    auto store_vector_unchecked = [&]<size_t>()
-    {
-        if constexpr(IS_ALIGNED)
-        {
-            fast_store<vector_type>(output,
-                                    curr_gstore,
-                                    *reinterpret_cast<const vector_type*>(input + curr_sload));
-        }
-        else
-        {
-            if(curr_grow < M && (base_gcol + vector_width - 1) < N)
-            {
-                fast_store<vector_type>(output,
-                                        curr_gstore,
-                                        *reinterpret_cast<const vector_type*>(input + curr_sload));
-            }
-            else if(curr_grow < M)
-            {
-                const int valid = N - base_gcol;
-                for(int v = 0; v < valid; ++v)
-                {
-                    fast_store<T>(output, curr_gstore + v, input[curr_sload + v]);
-                }
-            }
-        }
-        curr_grow += row_stride;
-        curr_gstore += gstore_stride;
-        curr_sload += BLOCK_SIZE * vector_width;
-    };
-
-    // Remainder iterations: some threads have no valid LDS data (when total_vectors
-    // is not a multiple of BLOCK_SIZE). Guard against reading past the LDS tile.
-    auto store_vector_checked = [&]<size_t>()
-    {
-        if(curr_grow < row + BLOCK_M)
-        {
-            if constexpr(IS_ALIGNED)
-            {
-                fast_store<vector_type>(output,
-                                        curr_gstore,
-                                        *reinterpret_cast<const vector_type*>(input + curr_sload));
-            }
-            else
-            {
-                if(curr_grow < M && (base_gcol + vector_width - 1) < N)
-                {
-                    fast_store<vector_type>(
-                        output,
-                        curr_gstore,
-                        *reinterpret_cast<const vector_type*>(input + curr_sload));
-                }
-                else if(curr_grow < M)
-                {
-                    const int valid = N - base_gcol;
-                    for(int v = 0; v < valid; ++v)
-                    {
-                        fast_store<T>(output, curr_gstore + v, input[curr_sload + v]);
-                    }
-                }
-            }
-        }
-        curr_grow += row_stride;
-        curr_gstore += gstore_stride;
-        curr_sload += BLOCK_SIZE * vector_width;
-    };
-
-    if constexpr(guaranteed_iterations > 0)
-    {
-        [&]<size_t... i>(std::index_sequence<i...>) {
-            (store_vector_unchecked.template operator()<i>(), ...);
-        }(std::make_index_sequence<guaranteed_iterations>{});
-    }
-
-    if constexpr(remainder_iterations > 0)
-    {
-        [&]<size_t... i>(std::index_sequence<i...>) {
-            (store_vector_checked.template operator()<i>(), ...);
-        }(std::make_index_sequence<remainder_iterations>{});
-    }
-}
-
-/**
- * @brief Manages prefetching of a block of data from global memory into registers.
- *
- * This class abstracts the logic to stage loads from global memory into
- * registers before committing them to shared memory (LDS), allowing for
- * better latency hiding and instruction-level parallelism.
+ * Used to stage loads from global memory into registers before committing them
+ * to LDS, enabling software pipelining.
  *
  * @tparam ACCESS The memory layout of the block being prefetched.
- * @tparam MAX_BITS Maximum bits for vectorized memory operations.
+ * @tparam MAX_BITS Maximum bit-width for vectorized memory operations.
  * @tparam BLOCK_SIZE Number of threads participating in the prefetch.
  * @tparam BLOCK_M Number of rows in the block.
  * @tparam BLOCK_N Number of columns in the block.
@@ -354,15 +462,65 @@ template<m_layout ACCESS,
          class T>
 class prefetch_fragment
 {
-    static constexpr int min_block_dim   = (BLOCK_M < BLOCK_N) ? BLOCK_M : BLOCK_N;
-    static constexpr int min_block_bytes = min_block_dim * sizeof(T);
+    static constexpr int contig_dim   = (ACCESS == m_layout::row_major) ? BLOCK_N : BLOCK_M;
+    static constexpr int iter_dim     = (ACCESS == m_layout::row_major) ? BLOCK_M : BLOCK_N;
+    static constexpr int contig_bytes = contig_dim * sizeof(T);
+    static constexpr int max_bytes    = MAX_BITS / 8;
 
-    static constexpr int element_alignment = min_block_bytes / sizeof(T);
-    static constexpr int calculated_width  = element_alignment & (-element_alignment);
-    static constexpr int max_bytes         = MAX_BITS / 8;
-    static constexpr int max_vector_width  = max_bytes / sizeof(T);
-    static constexpr int vector_width
-        = (calculated_width > max_vector_width) ? max_vector_width : calculated_width;
+    static constexpr bool is_m_pow2        = (BLOCK_M & (BLOCK_M - 1)) == 0;
+    static constexpr bool is_n_pow2        = (BLOCK_N & (BLOCK_N - 1)) == 0;
+    static constexpr bool is_non_pow2_tile = !is_m_pow2 || !is_n_pow2;
+
+    static constexpr int vector_bytes = []() constexpr
+    {
+        constexpr auto fits = [](int vb) constexpr -> bool
+        {
+            if(vb > max_bytes)
+            {
+                return false;
+            }
+            if((contig_bytes % vb) != 0)
+            {
+                return false;
+            }
+            return true;
+        };
+
+        if constexpr(is_non_pow2_tile && fits(24))
+        {
+            return 24;
+        }
+        else if constexpr(is_non_pow2_tile && fits(12))
+        {
+            return 12;
+        }
+        else if constexpr(fits(32))
+        {
+            return 32;
+        }
+        else if constexpr(fits(16))
+        {
+            return 16;
+        }
+        else if constexpr(fits(12))
+        {
+            return 12;
+        }
+        else if constexpr(fits(8))
+        {
+            return 8;
+        }
+        else if constexpr(fits(4))
+        {
+            return 4;
+        }
+        else
+        {
+            return 2;
+        }
+    }();
+
+    static constexpr int vector_width = vector_bytes / sizeof(T);
 
     static constexpr int total_elements     = BLOCK_M * BLOCK_N;
     static constexpr int total_vectors      = total_elements / vector_width;
@@ -371,595 +529,250 @@ class prefetch_fragment
     static constexpr int remainder_iters    = vectors_per_thread - guaranteed_iters;
 
     using base_type   = typename type_selector<T>::type;
-    using vector_type = base_type __attribute__((ext_vector_type(vector_width)));
+    using vector_type = typename load_vector<base_type, vector_width>::type;
 
     vector_type regs[vectors_per_thread];
 
+    static constexpr int step_elems = BLOCK_SIZE * vector_width;
+    static constexpr int iter_inc   = step_elems / contig_dim;
+    static constexpr int off_inc    = step_elems % contig_dim;
+
+    __amdgpu_buffer_rsrc_t rsrc_;
+    const T*               base_ptr_;
+
 public:
     /**
-     * @brief Prefetches a full tile block from global memory into registers (col-major layout).
+     * @brief Constructs the prefetch fragment and initializes the buffer SRD.
      *
-     * @tparam A Must match the col_major layout.
-     * @param input Pointer to the start of the tile block in global memory.
-     * @param M The leading dimension of the global matrix.
-     * @param N Unused for stride, used for bounds check logic internally if needed.
+     * @param base Base pointer to the global memory matrix.
+     * @param alloc_elems Total elements in the global matrix for OOB clamping.
+     */
+    __device__ __forceinline__ prefetch_fragment(const T* base, unsigned alloc_elems)
+        : rsrc_(make_buffer_rsrc(base, alloc_elems * static_cast<unsigned>(sizeof(T))))
+        , base_ptr_(base)
+    {}
+
+    __device__ __forceinline__ void advance_global(int lead, int& iter, int& off, int& curr)
+    {
+        curr += iter_inc * lead;
+        iter += iter_inc;
+        if constexpr(off_inc != 0)
+        {
+            off += off_inc;
+            curr += off_inc;
+            if(off >= contig_dim)
+            {
+                off -= contig_dim;
+                iter += 1;
+                curr += lead - contig_dim;
+            }
+        }
+    }
+
+    __device__ __forceinline__ void load_global_unchecked(
+        int tile_byte_offset, size_t reg, int lead, int& iter, int& off, int& curr)
+    {
+        const int byte_off = tile_byte_offset + curr * static_cast<int>(sizeof(T));
+        regs[reg]          = buffer_load<vector_type>(rsrc_, byte_off);
+        advance_global(lead, iter, off, curr);
+    }
+
+    __device__ __forceinline__ void load_global_checked(
+        int tile_byte_offset, size_t reg, int lead, int& iter, int& off, int& curr)
+    {
+        if(iter < iter_dim)
+        {
+            const int byte_off = tile_byte_offset + curr * static_cast<int>(sizeof(T));
+            regs[reg]          = buffer_load<vector_type>(rsrc_, byte_off);
+        }
+        advance_global(lead, iter, off, curr);
+    }
+
+    /**
+     * @brief Prefetches a full tile block from global memory into registers.
+     *
+     * @param input Pointer to the global memory tile offset.
+     * @param lead Leading dimension size.
      * @param tid Thread ID in the block.
      */
-    template<m_layout A = ACCESS>
-    __device__ __forceinline__ auto prefetch(const T* input, int M, int N, int tid) ->
-        typename std::enable_if<A == m_layout::col_major, void>::type
+    __device__ __forceinline__ void prefetch(const T* input, int lead, int tid)
     {
-        constexpr int col_stride   = BLOCK_SIZE * vector_width / BLOCK_M;
-        const int     gload_stride = col_stride * M;
-
-        const int base_idx = tid * vector_width;
-        const int base_col = base_idx / BLOCK_M;
-        const int base_row = base_idx % BLOCK_M;
-
-        int curr_gload = base_col * M + base_row;
-
-        auto fetch_unchecked = [&]<size_t i>()
-        {
-            regs[i] = fast_load<vector_type>(input, curr_gload);
-            curr_gload += gload_stride;
-        };
-
-        // Bounds-check cursor — computed independently from the base position
-        // and the number of guaranteed iterations.
-        int curr_col = base_col + guaranteed_iters * col_stride;
-
-        auto fetch_checked = [&]<size_t i>()
-        {
-            if(curr_col < BLOCK_N)
-            {
-                regs[guaranteed_iters + i] = fast_load<vector_type>(input, curr_gload);
-            }
-            curr_col += col_stride;
-            curr_gload += gload_stride;
-        };
+        const int tile_byte_offset = static_cast<int>(reinterpret_cast<const char*>(input)
+                                                      - reinterpret_cast<const char*>(base_ptr_));
+        const int base_idx         = tid * vector_width;
+        int       iter             = base_idx / contig_dim;
+        int       off              = base_idx % contig_dim;
+        int       curr             = iter * lead + off;
 
         if constexpr(guaranteed_iters > 0)
         {
             [&]<size_t... i>(std::index_sequence<i...>) {
-                (fetch_unchecked.template operator()<i>(), ...);
+                (load_global_unchecked(tile_byte_offset, i, lead, iter, off, curr), ...);
             }(std::make_index_sequence<guaranteed_iters>{});
         }
 
         if constexpr(remainder_iters > 0)
         {
             [&]<size_t... i>(std::index_sequence<i...>) {
-                (fetch_checked.template operator()<i>(), ...);
+                (load_global_checked(tile_byte_offset, guaranteed_iters + i, lead, iter, off, curr),
+                 ...);
             }(std::make_index_sequence<remainder_iters>{});
         }
     }
 
     /**
-     * @brief Prefetches a full tile block from global memory into registers (row-major layout).
+     * @brief Partially prefetches a chunk of data into registers.
      *
-     * @tparam A Must match the row_major layout.
-     * @param input Pointer to the start of the tile block in global memory.
-     * @param M Unused for stride, used for bounds check logic internally if needed.
-     * @param N The leading dimension of the global matrix.
+     * @tparam STEP Current pipeline step index.
+     * @tparam TOTAL_STEPS Total pipeline steps.
+     * @param input Pointer to the global memory tile offset.
+     * @param lead Leading dimension size.
      * @param tid Thread ID in the block.
      */
-    template<m_layout A = ACCESS>
-    __device__ __forceinline__ auto prefetch(const T* input, int M, int N, int tid) ->
-        typename std::enable_if<A == m_layout::row_major, void>::type
+    template<size_t STEP, size_t TOTAL_STEPS>
+    __device__ __forceinline__ void partial_prefetch(const T* input, int lead, int tid)
     {
-        constexpr int row_stride   = BLOCK_SIZE * vector_width / BLOCK_N;
-        const int     gload_stride = row_stride * N;
+        constexpr size_t vpt            = static_cast<size_t>(vectors_per_thread);
+        constexpr size_t loads_per_step = (vpt + TOTAL_STEPS - 1) / TOTAL_STEPS;
+        constexpr size_t start          = STEP * loads_per_step;
+        constexpr size_t end   = (start + loads_per_step > vpt) ? vpt : start + loads_per_step;
+        constexpr size_t count = (end > start) ? (end - start) : 0;
 
-        const int base_idx = tid * vector_width;
-        const int base_row = base_idx / BLOCK_N;
-        const int base_col = base_idx % BLOCK_N;
-
-        int curr_gload = base_row * N + base_col;
-
-        auto fetch_unchecked = [&]<size_t i>()
+        if constexpr(count > 0)
         {
-            regs[i] = fast_load<vector_type>(input, curr_gload);
-            curr_gload += gload_stride;
-        };
+            const int tile_byte_offset = static_cast<int>(
+                reinterpret_cast<const char*>(input) - reinterpret_cast<const char*>(base_ptr_));
+            const int base_idx = tid * vector_width;
+            const int seed     = base_idx + static_cast<int>(start) * step_elems;
+            int       iter     = seed / contig_dim;
+            int       off      = seed % contig_dim;
+            int       curr     = iter * lead + off;
 
-        // Bounds-check cursor — computed independently from the base position
-        // and the number of guaranteed iterations.
-        int curr_row = base_row + guaranteed_iters * row_stride;
-
-        auto fetch_checked = [&]<size_t i>()
-        {
-            if(curr_row < BLOCK_M)
+            [&]<size_t... i>(std::index_sequence<i...>)
             {
-                regs[guaranteed_iters + i] = fast_load<vector_type>(input, curr_gload);
+                (
+                    [&]()
+                    {
+                        constexpr size_t reg = start + i;
+                        if constexpr(reg < static_cast<size_t>(guaranteed_iters))
+                        {
+                            load_global_unchecked(tile_byte_offset, reg, lead, iter, off, curr);
+                        }
+                        else
+                        {
+                            load_global_checked(tile_byte_offset, reg, lead, iter, off, curr);
+                        }
+                    }(),
+                    ...);
+            }(std::make_index_sequence<count>{});
+        }
+    }
+
+    static constexpr int lds_pitch = contig_dim + PADDING;
+
+    __device__ __forceinline__ void advance_lds(int& iter, int& off, int& curr)
+    {
+        curr += iter_inc * lds_pitch;
+        iter += iter_inc;
+        if constexpr(off_inc != 0)
+        {
+            off += off_inc;
+            curr += off_inc;
+            if(off >= contig_dim)
+            {
+                off -= contig_dim;
+                iter += 1;
+                curr += lds_pitch - contig_dim;
             }
-            curr_row += row_stride;
-            curr_gload += gload_stride;
-        };
+        }
+    }
+
+    __device__ __forceinline__ void
+        store_lds_unchecked(T* output, size_t reg, int& iter, int& off, int& curr)
+    {
+        *reinterpret_cast<vector_type*>(output + curr) = regs[reg];
+        advance_lds(iter, off, curr);
+    }
+
+    __device__ __forceinline__ void
+        store_lds_checked(T* output, size_t reg, int& iter, int& off, int& curr)
+    {
+        if(iter < iter_dim)
+        {
+            *reinterpret_cast<vector_type*>(output + curr) = regs[reg];
+        }
+        advance_lds(iter, off, curr);
+    }
+
+    /**
+     * @brief Partially commits prefetched register data to shared memory.
+     *
+     * @tparam STEP Current pipeline step index.
+     * @tparam TOTAL_STEPS Total pipeline steps.
+     * @param output Pointer to the LDS destination.
+     * @param tid Thread ID in the block.
+     */
+    template<size_t STEP, size_t TOTAL_STEPS>
+    __device__ __forceinline__ void partial_commit(T* output, int tid)
+    {
+        constexpr size_t vpt            = static_cast<size_t>(vectors_per_thread);
+        constexpr size_t loads_per_step = (vpt + TOTAL_STEPS - 1) / TOTAL_STEPS;
+        constexpr size_t start          = STEP * loads_per_step;
+        constexpr size_t end   = (start + loads_per_step > vpt) ? vpt : start + loads_per_step;
+        constexpr size_t count = (end > start) ? (end - start) : 0;
+
+        if constexpr(count > 0)
+        {
+            const int base_idx = tid * vector_width;
+            const int seed     = base_idx + static_cast<int>(start) * step_elems;
+            int       iter     = seed / contig_dim;
+            int       off      = seed % contig_dim;
+            int       curr     = iter * lds_pitch + off;
+
+            [&]<size_t... i>(std::index_sequence<i...>)
+            {
+                (
+                    [&]()
+                    {
+                        constexpr size_t reg = start + i;
+                        if constexpr(reg < static_cast<size_t>(guaranteed_iters))
+                        {
+                            store_lds_unchecked(output, reg, iter, off, curr);
+                        }
+                        else
+                        {
+                            store_lds_checked(output, reg, iter, off, curr);
+                        }
+                    }(),
+                    ...);
+            }(std::make_index_sequence<count>{});
+        }
+    }
+
+    /**
+     * @brief Commits all prefetched register data to shared memory.
+     *
+     * @param output Pointer to the LDS destination.
+     * @param tid Thread ID in the block.
+     */
+    __device__ __forceinline__ void commit(T* output, int tid)
+    {
+        const int base_idx = tid * vector_width;
+        int       iter     = base_idx / contig_dim;
+        int       off      = base_idx % contig_dim;
+        int       curr     = iter * lds_pitch + off;
 
         if constexpr(guaranteed_iters > 0)
         {
             [&]<size_t... i>(std::index_sequence<i...>) {
-                (fetch_unchecked.template operator()<i>(), ...);
+                (store_lds_unchecked(output, i, iter, off, curr), ...);
             }(std::make_index_sequence<guaranteed_iters>{});
         }
 
         if constexpr(remainder_iters > 0)
         {
             [&]<size_t... i>(std::index_sequence<i...>) {
-                (fetch_checked.template operator()<i>(), ...);
-            }(std::make_index_sequence<remainder_iters>{});
-        }
-    }
-
-    /**
-     * @brief Partially prefetches data from global memory into registers (col-major layout).
-     *
-     * Divides the prefetching work into smaller steps to interleave memory instructions
-     * with compute instructions for better latency hiding.
-     *
-     * @tparam STEP The current step index (0 to TOTAL_STEPS - 1).
-     * @tparam TOTAL_STEPS Total number of steps the prefetch is divided into.
-     * @tparam A Must match the col_major layout.
-     * @param input Pointer to the start of the tile block in global memory.
-     * @param M The leading dimension of the global matrix.
-     * @param N Unused.
-     * @param tid Thread ID in the block.
-     */
-    template<size_t STEP, size_t TOTAL_STEPS, m_layout A = ACCESS>
-    __device__ __forceinline__ auto partial_prefetch(const T* input, int M, int N, int tid) ->
-        typename std::enable_if<A == m_layout::col_major, void>::type
-    {
-        constexpr size_t vpt            = static_cast<size_t>(vectors_per_thread);
-        constexpr size_t loads_per_step = (vpt + TOTAL_STEPS - 1) / TOTAL_STEPS;
-        constexpr size_t start          = STEP * loads_per_step;
-        constexpr size_t end = (start + loads_per_step > vpt) ? vpt : start + loads_per_step;
-
-        constexpr size_t guaranteed_end   = (end < guaranteed_iters) ? end : guaranteed_iters;
-        constexpr size_t guaranteed_count = (start < guaranteed_end) ? guaranteed_end - start : 0;
-
-        constexpr size_t remainder_start = (start < guaranteed_iters) ? guaranteed_iters : start;
-        constexpr size_t remainder_end   = end;
-        constexpr size_t remainder_count
-            = (remainder_start < remainder_end) ? remainder_end - remainder_start : 0;
-
-        if constexpr(guaranteed_count == 0 && remainder_count == 0)
-        {
-            return;
-        }
-
-        constexpr int col_stride   = BLOCK_SIZE * vector_width / BLOCK_M;
-        const int     gload_stride = col_stride * M;
-
-        const int base_idx = tid * vector_width;
-        const int base_col = base_idx / BLOCK_M;
-        const int base_row = base_idx % BLOCK_M;
-
-        // Address accumulator shared across both lambda dispatches. The
-        // unchecked dispatch advances it through the guaranteed portion of
-        // this step, leaving it pointing at the correct starting position
-        // for the remainder dispatch.
-        int curr_gload = (base_col * M + base_row) + static_cast<int>(start) * gload_stride;
-
-        // Lambda for unchecked loads (guaranteed safe for all threads)
-        auto fetch_unchecked = [&]<size_t i>()
-        {
-            regs[static_cast<size_t>(start) + i] = fast_load<vector_type>(input, curr_gload);
-            curr_gload += gload_stride;
-        };
-
-        // Bounds-check cursor — computed independently from the base position
-        // and the number of guaranteed iterations in this step.
-        int curr_col = base_col + static_cast<int>(start + guaranteed_count) * col_stride;
-
-        // Lambda for checked loads (only some threads have valid work)
-        auto fetch_checked = [&]<size_t i>()
-        {
-            if(curr_col < BLOCK_N)
-            {
-                regs[remainder_start + i] = fast_load<vector_type>(input, curr_gload);
-            }
-            curr_col += col_stride;
-            curr_gload += gload_stride;
-        };
-
-        // Execute guaranteed portion of this step without bounds checks
-        if constexpr(guaranteed_count > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (fetch_unchecked.template operator()<i>(), ...);
-            }(std::make_index_sequence<guaranteed_count>{});
-        }
-
-        // Execute remainder portion of this step with bounds checks
-        if constexpr(remainder_count > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (fetch_checked.template operator()<i>(), ...);
-            }(std::make_index_sequence<remainder_count>{});
-        }
-    }
-
-    /**
-     * @brief Partially prefetches data from global memory into registers (row-major layout).
-     *
-     * Divides the prefetching work into smaller steps to interleave memory instructions
-     * with compute instructions for better latency hiding.
-     *
-     * @tparam STEP The current step index (0 to TOTAL_STEPS - 1).
-     * @tparam TOTAL_STEPS Total number of steps the prefetch is divided into.
-     * @tparam A Must match the row_major layout.
-     * @param input Pointer to the start of the tile block in global memory.
-     * @param M Unused.
-     * @param N The leading dimension of the global matrix.
-     * @param tid Thread ID in the block.
-     */
-    template<size_t STEP, size_t TOTAL_STEPS, m_layout A = ACCESS>
-    __device__ __forceinline__ auto partial_prefetch(const T* input, int M, int N, int tid) ->
-        typename std::enable_if<A == m_layout::row_major, void>::type
-    {
-        constexpr size_t vpt            = static_cast<size_t>(vectors_per_thread);
-        constexpr size_t loads_per_step = (vpt + TOTAL_STEPS - 1) / TOTAL_STEPS;
-        constexpr size_t start          = STEP * loads_per_step;
-        constexpr size_t end = (start + loads_per_step > vpt) ? vpt : start + loads_per_step;
-
-        constexpr size_t guaranteed_end   = (end < guaranteed_iters) ? end : guaranteed_iters;
-        constexpr size_t guaranteed_count = (start < guaranteed_end) ? guaranteed_end - start : 0;
-
-        constexpr size_t remainder_start = (start < guaranteed_iters) ? guaranteed_iters : start;
-        constexpr size_t remainder_end   = end;
-        constexpr size_t remainder_count
-            = (remainder_start < remainder_end) ? remainder_end - remainder_start : 0;
-
-        if constexpr(guaranteed_count == 0 && remainder_count == 0)
-        {
-            return;
-        }
-
-        constexpr int row_stride   = BLOCK_SIZE * vector_width / BLOCK_N;
-        const int     gload_stride = row_stride * N;
-
-        const int base_idx = tid * vector_width;
-        const int base_row = base_idx / BLOCK_N;
-        const int base_col = base_idx % BLOCK_N;
-
-        // Address accumulator shared across both lambda dispatches. The
-        // unchecked dispatch advances it through the guaranteed portion of
-        // this step, leaving it pointing at the correct starting position
-        // for the remainder dispatch.
-        int curr_gload = (base_row * N + base_col) + static_cast<int>(start) * gload_stride;
-
-        // Lambda for unchecked loads (guaranteed safe for all threads)
-        auto fetch_unchecked = [&]<size_t i>()
-        {
-            regs[static_cast<size_t>(start) + i] = fast_load<vector_type>(input, curr_gload);
-            curr_gload += gload_stride;
-        };
-
-        // Bounds-check cursor — computed independently from the base position
-        // and the number of guaranteed iterations in this step.
-        int curr_row = base_row + static_cast<int>(start + guaranteed_count) * row_stride;
-
-        // Lambda for checked loads (only some threads have valid work)
-        auto fetch_checked = [&]<size_t i>()
-        {
-            if(curr_row < BLOCK_M)
-            {
-                regs[remainder_start + i] = fast_load<vector_type>(input, curr_gload);
-            }
-            curr_row += row_stride;
-            curr_gload += gload_stride;
-        };
-
-        // Execute guaranteed portion of this step without bounds checks
-        if constexpr(guaranteed_count > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (fetch_unchecked.template operator()<i>(), ...);
-            }(std::make_index_sequence<guaranteed_count>{});
-        }
-
-        // Execute remainder portion of this step with bounds checks
-        if constexpr(remainder_count > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (fetch_checked.template operator()<i>(), ...);
-            }(std::make_index_sequence<remainder_count>{});
-        }
-    }
-
-    /**
-     * @brief Partially commits prefetched data from registers to shared memory (col-major).
-     *
-     * Moves a portion of the previously prefetched data from the internal registers
-     * into the shared memory (LDS) buffer. Interleaved with computation.
-     *
-     * @tparam STEP The current step index (0 to TOTAL_STEPS - 1).
-     * @tparam TOTAL_STEPS Total number of steps the commit is divided into.
-     * @tparam A Must match the col_major layout.
-     * @param output Pointer to the destination in shared memory.
-     * @param tid Thread ID in the block.
-     */
-    template<size_t STEP, size_t TOTAL_STEPS, m_layout A = ACCESS>
-    __device__ __forceinline__ auto partial_commit(T* output, int tid) ->
-        typename std::enable_if<A == m_layout::col_major, void>::type
-    {
-        constexpr size_t vpt            = static_cast<size_t>(vectors_per_thread);
-        constexpr size_t loads_per_step = (vpt + TOTAL_STEPS - 1) / TOTAL_STEPS;
-        constexpr size_t start          = STEP * loads_per_step;
-        constexpr size_t end = (start + loads_per_step > vpt) ? vpt : start + loads_per_step;
-
-        constexpr size_t guaranteed_end   = (end < guaranteed_iters) ? end : guaranteed_iters;
-        constexpr size_t guaranteed_count = (start < guaranteed_end) ? guaranteed_end - start : 0;
-
-        constexpr size_t remainder_start = (start < guaranteed_iters) ? guaranteed_iters : start;
-        constexpr size_t remainder_end   = end;
-        constexpr size_t remainder_count
-            = (remainder_start < remainder_end) ? remainder_end - remainder_start : 0;
-
-        if constexpr(guaranteed_count == 0 && remainder_count == 0)
-        {
-            return;
-        }
-
-        constexpr int padded_rows   = BLOCK_M + PADDING;
-        constexpr int col_stride    = BLOCK_SIZE * vector_width / BLOCK_M;
-        constexpr int sstore_stride = col_stride * padded_rows;
-
-        const int base_idx = tid * vector_width;
-        const int base_col = base_idx / BLOCK_M;
-        const int base_row = base_idx % BLOCK_M;
-
-        // Address accumulator shared across both lambda dispatches. The
-        // unchecked dispatch advances it through the guaranteed portion of
-        // this step, leaving it pointing at the correct starting position
-        // for the remainder dispatch.
-        int curr_sstore
-            = (base_col * padded_rows + base_row) + static_cast<int>(start) * sstore_stride;
-
-        // Lambda for unchecked stores (guaranteed safe for all threads)
-        auto store_unchecked = [&]<size_t i>()
-        {
-            *reinterpret_cast<vector_type*>(output + curr_sstore)
-                = regs[static_cast<size_t>(start) + i];
-            curr_sstore += sstore_stride;
-        };
-
-        // Bounds-check cursor — computed independently from the base position
-        // and the number of guaranteed iterations in this step.
-        int curr_col = base_col + static_cast<int>(start + guaranteed_count) * col_stride;
-
-        // Lambda for checked stores (only some threads have valid work)
-        auto store_checked = [&]<size_t i>()
-        {
-            if(curr_col < BLOCK_N)
-            {
-                *reinterpret_cast<vector_type*>(output + curr_sstore) = regs[remainder_start + i];
-            }
-            curr_col += col_stride;
-            curr_sstore += sstore_stride;
-        };
-
-        // Execute guaranteed portion of this step without bounds checks
-        if constexpr(guaranteed_count > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (store_unchecked.template operator()<i>(), ...);
-            }(std::make_index_sequence<guaranteed_count>{});
-        }
-
-        // Execute remainder portion of this step with bounds checks
-        if constexpr(remainder_count > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (store_checked.template operator()<i>(), ...);
-            }(std::make_index_sequence<remainder_count>{});
-        }
-    }
-
-    /**
-     * @brief Partially commits prefetched data from registers to shared memory (row-major).
-     *
-     * Moves a portion of the previously prefetched data from the internal registers
-     * into the shared memory (LDS) buffer. Interleaved with computation.
-     *
-     * @tparam STEP The current step index (0 to TOTAL_STEPS - 1).
-     * @tparam TOTAL_STEPS Total number of steps the commit is divided into.
-     * @tparam A Must match the row_major layout.
-     * @param output Pointer to the destination in shared memory.
-     * @param tid Thread ID in the block.
-     */
-    template<size_t STEP, size_t TOTAL_STEPS, m_layout A = ACCESS>
-    __device__ __forceinline__ auto partial_commit(T* output, int tid) ->
-        typename std::enable_if<A == m_layout::row_major, void>::type
-    {
-        constexpr size_t vpt            = static_cast<size_t>(vectors_per_thread);
-        constexpr size_t loads_per_step = (vpt + TOTAL_STEPS - 1) / TOTAL_STEPS;
-        constexpr size_t start          = STEP * loads_per_step;
-        constexpr size_t end = (start + loads_per_step > vpt) ? vpt : start + loads_per_step;
-
-        constexpr size_t guaranteed_end   = (end < guaranteed_iters) ? end : guaranteed_iters;
-        constexpr size_t guaranteed_count = (start < guaranteed_end) ? guaranteed_end - start : 0;
-
-        constexpr size_t remainder_start = (start < guaranteed_iters) ? guaranteed_iters : start;
-        constexpr size_t remainder_end   = end;
-        constexpr size_t remainder_count
-            = (remainder_start < remainder_end) ? remainder_end - remainder_start : 0;
-
-        if constexpr(guaranteed_count == 0 && remainder_count == 0)
-        {
-            return;
-        }
-
-        constexpr int padded_cols   = BLOCK_N + PADDING;
-        constexpr int row_stride    = BLOCK_SIZE * vector_width / BLOCK_N;
-        constexpr int sstore_stride = row_stride * padded_cols;
-
-        const int base_idx = tid * vector_width;
-        const int base_row = base_idx / BLOCK_N;
-        const int base_col = base_idx % BLOCK_N;
-
-        // Address accumulator shared across both lambda dispatches. The
-        // unchecked dispatch advances it through the guaranteed portion of
-        // this step, leaving it pointing at the correct starting position
-        // for the remainder dispatch.
-        int curr_sstore
-            = (base_row * padded_cols + base_col) + static_cast<int>(start) * sstore_stride;
-
-        // Lambda for unchecked stores (guaranteed safe for all threads)
-        auto store_unchecked = [&]<size_t i>()
-        {
-            *reinterpret_cast<vector_type*>(output + curr_sstore)
-                = regs[static_cast<size_t>(start) + i];
-            curr_sstore += sstore_stride;
-        };
-
-        // Bounds-check cursor — computed independently from the base position
-        // and the number of guaranteed iterations in this step.
-        int curr_row = base_row + static_cast<int>(start + guaranteed_count) * row_stride;
-
-        // Lambda for checked stores (only some threads have valid work)
-        auto store_checked = [&]<size_t i>()
-        {
-            if(curr_row < BLOCK_M)
-            {
-                *reinterpret_cast<vector_type*>(output + curr_sstore) = regs[remainder_start + i];
-            }
-            curr_row += row_stride;
-            curr_sstore += sstore_stride;
-        };
-
-        // Execute guaranteed portion of this step without bounds checks
-        if constexpr(guaranteed_count > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (store_unchecked.template operator()<i>(), ...);
-            }(std::make_index_sequence<guaranteed_count>{});
-        }
-
-        // Execute remainder portion of this step with bounds checks
-        if constexpr(remainder_count > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (store_checked.template operator()<i>(), ...);
-            }(std::make_index_sequence<remainder_count>{});
-        }
-    }
-
-    /**
-     * @brief Commits all prefetched data from registers to shared memory (col-major).
-     *
-     * Caller is responsible for ensuring that global memory loads have completed
-     * before calling this function. E.g., `s_waitcnt vmcnt(0)` is implicit via `__syncthreads()`
-     * or other barrier operations when properly staged.
-     *
-     * @tparam A Must match the col_major layout.
-     * @param output Pointer to the destination in shared memory.
-     * @param tid Thread ID in the block.
-     */
-    template<m_layout A = ACCESS>
-    __device__ __forceinline__ auto commit(T* output, int tid) ->
-        typename std::enable_if<A == m_layout::col_major, void>::type
-    {
-        constexpr int padded_rows   = BLOCK_M + PADDING;
-        constexpr int col_stride    = BLOCK_SIZE * vector_width / BLOCK_M;
-        constexpr int sstore_stride = col_stride * padded_rows;
-
-        const int base_idx = tid * vector_width;
-        const int base_col = base_idx / BLOCK_M;
-        const int base_row = base_idx % BLOCK_M;
-
-        int curr_sstore = base_col * padded_rows + base_row;
-
-        auto store_unchecked = [&]<size_t i>()
-        {
-            *reinterpret_cast<vector_type*>(output + curr_sstore) = regs[i];
-            curr_sstore += sstore_stride;
-        };
-
-        // Bounds-check cursor — computed independently from the base position
-        // and the number of guaranteed iterations.
-        int curr_col = base_col + guaranteed_iters * col_stride;
-
-        auto store_checked = [&]<size_t i>()
-        {
-            if(curr_col < BLOCK_N)
-            {
-                *reinterpret_cast<vector_type*>(output + curr_sstore) = regs[guaranteed_iters + i];
-            }
-            curr_col += col_stride;
-            curr_sstore += sstore_stride;
-        };
-
-        if constexpr(guaranteed_iters > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (store_unchecked.template operator()<i>(), ...);
-            }(std::make_index_sequence<guaranteed_iters>{});
-        }
-
-        if constexpr(remainder_iters > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (store_checked.template operator()<i>(), ...);
-            }(std::make_index_sequence<remainder_iters>{});
-        }
-    }
-
-    /**
-     * @brief Commits all prefetched data from registers to shared memory (row-major).
-     *
-     * Caller is responsible for ensuring that global memory loads have completed
-     * before calling this function. E.g., `s_waitcnt vmcnt(0)` is implicit via `__syncthreads()`
-     * or other barrier operations when properly staged.
-     *
-     * @tparam A Must match the row_major layout.
-     * @param output Pointer to the destination in shared memory.
-     * @param tid Thread ID in the block.
-     */
-    template<m_layout A = ACCESS>
-    __device__ __forceinline__ auto commit(T* output, int tid) ->
-        typename std::enable_if<A == m_layout::row_major, void>::type
-    {
-        constexpr int padded_cols   = BLOCK_N + PADDING;
-        constexpr int row_stride    = BLOCK_SIZE * vector_width / BLOCK_N;
-        constexpr int sstore_stride = row_stride * padded_cols;
-
-        const int base_idx = tid * vector_width;
-        const int base_row = base_idx / BLOCK_N;
-        const int base_col = base_idx % BLOCK_N;
-
-        int curr_sstore = base_row * padded_cols + base_col;
-
-        auto store_unchecked = [&]<size_t i>()
-        {
-            *reinterpret_cast<vector_type*>(output + curr_sstore) = regs[i];
-            curr_sstore += sstore_stride;
-        };
-
-        // Bounds-check cursor — computed independently from the base position
-        // and the number of guaranteed iterations.
-        int curr_row = base_row + guaranteed_iters * row_stride;
-
-        auto store_checked = [&]<size_t i>()
-        {
-            if(curr_row < BLOCK_M)
-            {
-                *reinterpret_cast<vector_type*>(output + curr_sstore) = regs[guaranteed_iters + i];
-            }
-            curr_row += row_stride;
-            curr_sstore += sstore_stride;
-        };
-
-        if constexpr(guaranteed_iters > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (store_unchecked.template operator()<i>(), ...);
-            }(std::make_index_sequence<guaranteed_iters>{});
-        }
-
-        if constexpr(remainder_iters > 0)
-        {
-            [&]<size_t... i>(std::index_sequence<i...>) {
-                (store_checked.template operator()<i>(), ...);
+                (store_lds_checked(output, guaranteed_iters + i, iter, off, curr), ...);
             }(std::make_index_sequence<remainder_iters>{});
         }
     }

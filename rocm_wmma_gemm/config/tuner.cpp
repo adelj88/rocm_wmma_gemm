@@ -71,12 +71,12 @@ public:
         HIP_CHECK(hipEventDestroy(stop_));
     }
 
-    void start(hipStream_t& stream)
+    void start(hipStream_t stream)
     {
         HIP_CHECK(hipEventRecord(start_, stream));
     }
 
-    float stop(hipStream_t& stream)
+    float stop(hipStream_t stream)
     {
         HIP_CHECK(hipEventRecord(stop_, stream));
         HIP_CHECK(hipEventSynchronize(stop_));
@@ -90,19 +90,32 @@ private:
 };
 
 // Global test data structure
-struct test_data
+struct test_data_base
 {
-    half*       d_A = nullptr;
-    half*       d_B = nullptr;
-    half*       d_C = nullptr;
+    virtual ~test_data_base()        = default;
+    virtual void*       get_d_A()    = 0;
+    virtual void*       get_d_B()    = 0;
+    virtual void*       get_d_C()    = 0;
+    virtual hipStream_t get_stream() = 0;
+    virtual size_t      get_M()      = 0;
+    virtual size_t      get_N()      = 0;
+    virtual size_t      get_K()      = 0;
+};
+
+template<typename T, typename U>
+struct test_data : public test_data_base
+{
+    U*          d_A = nullptr;
+    U*          d_B = nullptr;
+    T*          d_C = nullptr;
     hipStream_t stream;
     size_t      M, N, K;
 
     test_data(size_t m, size_t n, size_t k) : M(m), N(n), K(k)
     {
         // Initialize random data
-        std::vector<half> h_A(M * K);
-        std::vector<half> h_B(K * N);
+        std::vector<U> h_A(M * K);
+        std::vector<U> h_B(K * N);
 
         constexpr float  values[]   = {0.1f, 0.125f, 0.15f, 0.175f, 0.2f};
         constexpr size_t num_values = sizeof(values) / sizeof(values[0]);
@@ -110,14 +123,14 @@ struct test_data
         size_t idx = 0;
         for(size_t i = 0; i < M * K; ++i)
         {
-            h_A[i] = half(values[idx % num_values]);
+            h_A[i] = U(values[idx % num_values]);
             idx++;
         }
 
         idx = 0;
         for(size_t i = 0; i < K * N; ++i)
         {
-            h_B[i] = half(values[idx % num_values]);
+            h_B[i] = U(values[idx % num_values]);
             idx++;
         }
 
@@ -125,18 +138,18 @@ struct test_data
         HIP_CHECK(hipStreamCreate(&stream));
 
         // Allocate device memory
-        HIP_CHECK(hipMalloc(&d_A, M * K * sizeof(half)));
-        HIP_CHECK(hipMalloc(&d_B, K * N * sizeof(half)));
-        HIP_CHECK(hipMalloc(&d_C, M * N * sizeof(half)));
+        HIP_CHECK(hipMalloc(&d_A, M * K * sizeof(U)));
+        HIP_CHECK(hipMalloc(&d_B, K * N * sizeof(U)));
+        HIP_CHECK(hipMalloc(&d_C, M * N * sizeof(T)));
 
         // Copy data to device
-        HIP_CHECK(hipMemcpy(d_A, h_A.data(), M * K * sizeof(half), hipMemcpyHostToDevice));
-        HIP_CHECK(hipMemcpy(d_B, h_B.data(), K * N * sizeof(half), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_A, h_A.data(), M * K * sizeof(U), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_B, h_B.data(), K * N * sizeof(U), hipMemcpyHostToDevice));
 
         HIP_CHECK(hipDeviceSynchronize());
     }
 
-    ~test_data()
+    ~test_data() override
     {
         if(d_A)
         {
@@ -154,6 +167,35 @@ struct test_data
         }
 
         HIP_CHECK(hipStreamDestroy(stream));
+    }
+
+    void* get_d_A() override
+    {
+        return d_A;
+    }
+    void* get_d_B() override
+    {
+        return d_B;
+    }
+    void* get_d_C() override
+    {
+        return d_C;
+    }
+    hipStream_t get_stream() override
+    {
+        return stream;
+    }
+    size_t get_M() override
+    {
+        return M;
+    }
+    size_t get_N() override
+    {
+        return N;
+    }
+    size_t get_K() override
+    {
+        return K;
     }
 };
 
@@ -173,10 +215,10 @@ struct config_params
 };
 
 // Global test data and config
-std::unique_ptr<test_data> g_test_data;
-config_params              g_config;
-hipModule_t                g_module      = nullptr;
-hipFunction_t              g_kernel_func = nullptr;
+std::unique_ptr<test_data_base> g_test_data;
+config_params                   g_config;
+hipModule_t                     g_module      = nullptr;
+hipFunction_t                   g_kernel_func = nullptr;
 
 __global__ void warmup_kernel() {}
 
@@ -185,14 +227,24 @@ __global__ void warmup_kernel() {}
 // Returns {T_str, U_str} or {"half","half"} as default.
 static std::pair<std::string, std::string> type_pair_for(const std::string& type_str)
 {
-    if(type_str == "f32_f16")   return {"float",           "half"};
-    if(type_str == "bf16_bf16") return {"__hip_bfloat16",  "__hip_bfloat16"};
-    if(type_str == "f32_bf16")  return {"float",           "__hip_bfloat16"};
+    if(type_str == "f32_f16")
+    {
+        return {"float", "half"};
+    }
+    if(type_str == "bf16_bf16")
+    {
+        return {"__hip_bfloat16", "__hip_bfloat16"};
+    }
+    if(type_str == "f32_bf16")
+    {
+        return {"float", "__hip_bfloat16"};
+    }
     return {"half", "half"}; // default: f16_f16
 }
 
-std::string generate_kernel_source(const config_params& config, int is_aligned,
-                                   const std::string& type_str = "f16_f16")
+std::string generate_kernel_source(const config_params& config,
+                                   int                  is_aligned,
+                                   const std::string&   type_str = "f16_f16")
 {
     auto [T, U] = type_pair_for(type_str);
     std::stringstream kernel_source;
@@ -204,7 +256,8 @@ std::string generate_kernel_source(const config_params& config, int is_aligned,
 namespace rocm_wmma_gemm
 {
 
-template struct kernel_gemm_impl<)" << T << ", " << U << ", "
+template struct kernel_gemm_impl<)"
+                  << T << ", " << U << ", "
                   << (config.layout_c == 0 ? "m_layout::row_major" : "m_layout::col_major") << ", "
                   << (config.layout_a == 0 ? "m_layout::row_major" : "m_layout::col_major") << ", "
                   << (config.layout_b == 0 ? "m_layout::row_major" : "m_layout::col_major") << ", "
@@ -247,11 +300,10 @@ bool compile_kernel(const config_params& config, const std::string& type_str = "
     // Determine alignment for this config and problem size
     const int block_m_cfg = config.warps_m * config.warp_tile_m * rocm_wmma_gemm::wmma_tile;
     const int block_n_cfg = config.warps_n * config.warp_tile_n * rocm_wmma_gemm::wmma_tile;
-    const int is_aligned  = (g_test_data
-                              && g_test_data->M % block_m_cfg == 0
-                              && g_test_data->N % block_n_cfg == 0)
-                                 ? 1
-                                 : 0;
+    const int is_aligned  = (g_test_data && g_test_data->get_M() % block_m_cfg == 0
+                            && g_test_data->get_N() % block_n_cfg == 0)
+                                ? 1
+                                : 0;
 
     // Generate kernel source
     std::string kernel_source = generate_kernel_source(config, is_aligned, type_str);
@@ -403,9 +455,9 @@ void run_kernel_benchmark(benchmark::State& state)
         return;
     }
 
-    const size_t M = g_test_data->M;
-    const size_t N = g_test_data->N;
-    const size_t K = g_test_data->K;
+    const size_t M = g_test_data->get_M();
+    const size_t N = g_test_data->get_N();
+    const size_t K = g_test_data->get_K();
 
     // Calculate grid dimensions
     const int block_m = g_config.warps_m * g_config.warp_tile_m * rocm_wmma_gemm::wmma_tile;
@@ -420,9 +472,13 @@ void run_kernel_benchmark(benchmark::State& state)
 
     gpu_timer timer;
 
-    void* args[] = {&g_test_data->d_C,
-                    &g_test_data->d_A,
-                    &g_test_data->d_B,
+    void* d_C = g_test_data->get_d_C();
+    void* d_A = g_test_data->get_d_A();
+    void* d_B = g_test_data->get_d_B();
+
+    void* args[] = {&d_C,
+                    &d_A,
+                    &d_B,
                     const_cast<int*>(reinterpret_cast<const int*>(&M)),
                     const_cast<int*>(reinterpret_cast<const int*>(&N)),
                     const_cast<int*>(reinterpret_cast<const int*>(&K))};
@@ -430,7 +486,7 @@ void run_kernel_benchmark(benchmark::State& state)
     // Benchmark loop
     for(auto _ : state)
     {
-        timer.start(g_test_data->stream);
+        timer.start(g_test_data->get_stream());
 
         HIP_CHECK(hipModuleLaunchKernel(g_kernel_func,
                                         grid_dim.x,
@@ -440,12 +496,12 @@ void run_kernel_benchmark(benchmark::State& state)
                                         block_dim.y,
                                         block_dim.z,
                                         0,
-                                        g_test_data->stream,
+                                        g_test_data->get_stream(),
                                         args,
                                         nullptr));
         HIP_CHECK(hipPeekAtLastError());
 
-        double elapsed_time = timer.stop(g_test_data->stream);
+        double elapsed_time = timer.stop(g_test_data->get_stream());
 
         double seconds = elapsed_time / 1000.0;
         state.SetIterationTime(seconds);
@@ -483,7 +539,22 @@ int main(int argc, char* argv[])
     std::string type_str = (argc == 15) ? argv[14] : "f16_f16";
 
     // Initialize test data
-    g_test_data = std::make_unique<test_data>(M, N, K);
+    if(type_str == "f32_f16")
+    {
+        g_test_data = std::make_unique<test_data<float, half>>(M, N, K);
+    }
+    else if(type_str == "bf16_bf16")
+    {
+        g_test_data = std::make_unique<test_data<__hip_bfloat16, __hip_bfloat16>>(M, N, K);
+    }
+    else if(type_str == "f32_bf16")
+    {
+        g_test_data = std::make_unique<test_data<float, __hip_bfloat16>>(M, N, K);
+    }
+    else
+    {
+        g_test_data = std::make_unique<test_data<half, half>>(M, N, K);
+    }
 
     // Compile kernel with hipRTC
     if(!compile_kernel(g_config, type_str))

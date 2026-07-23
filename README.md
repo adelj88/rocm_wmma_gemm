@@ -59,10 +59,10 @@ Testing on AMD RX 7900 GRE (gfx1100) and 8060S (gfx1151) reveals distinct perfor
    mkdir build && cd build
 
    # Single architecture
-   CXX=/opt/rocm/bin/amdclang++ cmake -DGPU_TARGETS=gfx1151 ..
+   CXX=/opt/rocm/bin/amdclang++ cmake -DWMMA_GPU_TARGETS=gfx1151 ..
 
    # Multiple architectures in one build
-   CXX=/opt/rocm/bin/amdclang++ cmake -DGPU_TARGETS="gfx1100;gfx1151" ..
+   CXX=/opt/rocm/bin/amdclang++ cmake -DWMMA_GPU_TARGETS="gfx1100;gfx1151" ..
 
    make
    ```
@@ -183,17 +183,16 @@ To generate graphs, the following can be run:
 cd docs
 
 # Running standard benchmark sizes
-bash generate_report.sh --wmma-bin ../build/benchmark/bench_half_half --rocblas-bin ../build/benchmark/bench_rocblas --gpu "AMD Radeon 8060S" --os "Ubuntu 24.04.3 LTS" --rocm-version "7.1.1" --title "Benchmarks" --markdown-output gfx1151_results.md --plot-output gfx1151_results.png
+bash generate_report.sh --wmma-bin ../build/benchmark/bench_half_half --rocblas-bin ../build/benchmark/bench_rocblas --gpu "AMD Radeon 8060S" --os "Ubuntu 24.04.4 LTS" --rocm-version "7.14" --title "Benchmarks" --markdown-output gfx1151_results.md --plot-output gfx1151_results.png
 
 # Running specified benchmark sizes
-bash generate_report.sh --wmma-bin ../build/benchmark/bench_half_half --rocblas-bin ../build/benchmark/bench_rocblas --gpu "AMD Radeon 8060S" --os "Ubuntu 24.04.3 LTS" --rocm-version "7.1.1" --title "Benchmarks" --markdown-output gfx1151_results.md --plot-output gfx1151_results.png --shapes 4096,4096,1024:8192,8192,1024
+bash generate_report.sh --wmma-bin ../build/benchmark/bench_half_half --rocblas-bin ../build/benchmark/bench_rocblas --gpu "AMD Radeon 8060S" --os "Ubuntu 24.04.4 LTS" --rocm-version "7.14" --title "Benchmarks" --markdown-output gfx1151_results.md --plot-output gfx1151_results.png --shapes 4096,4096,1024:8192,8192,1024
 ```
 
 ## Future Plans
 1. Add batched unit tests.
 2. Tune and add config files for float accumulator types (`f32_f16`, `f32_bf16`).
 3. Add int4/int8 calls; after that test and tune for these new types.
-4. Try to optimize row+col layouts for gfx1151 further (gfx1100 performance is fine).
 4. Explore Stream-K.
 5. RDNA4 support — the 32×8 fragment shape changes the lane→element mapping.
 

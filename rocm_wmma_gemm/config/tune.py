@@ -71,7 +71,8 @@ from pathlib import Path
 # WMMATuner.param_space, which must use the same keys) is the only edit required —
 # nothing positional is duplicated elsewhere.
 PARAM_ORDER = [
-    'warps_m', 'warps_n', 'warp_tile_m', 'warp_tile_n', 'k_slices', 'swizzle', 'bits'
+    'warps_m', 'warps_n', 'warp_tile_m', 'warp_tile_n', 'k_slices', 'single_buffer',
+    'swizzle', 'bits'
 ]
 
 
@@ -94,6 +95,7 @@ class WMMATuner:
             'warp_tile_m':      [1, 2, 3, 4, 8],
             'warp_tile_n':      [1, 2, 3, 4, 8],
             'k_slices':         [1, 2, 4],
+            'single_buffer':    [0, 1],
             'swizzle':          [4, 8, 16],
             'bits':             [128, 256],
         }
@@ -152,6 +154,7 @@ class WMMATuner:
         bits = config[self.IDX['bits']]
         swizzle = config[self.IDX['swizzle']]
         k_slices = config[self.IDX['k_slices']]
+        single_buffer = config[self.IDX['single_buffer']]
 
         if wm == 0 or wn == 0 or wtm == 0 or wtn == 0 or bits == 0 or swizzle == 0 or k_slices == 0:
             return False
@@ -182,8 +185,12 @@ class WMMATuner:
         else:
             pad_a, pad_b = 8, 8
 
+        # Single buffering uses one LDS tile instead of the double-buffered pair, so it
+        # both halves the footprint and makes configs valid that would otherwise overflow
+        # LDS as double-buffered. (2 bytes/elem for the fp16/bf16 tile.)
         lds = block_m * (block_k + pad_a) + (block_k + pad_b) * block_n
-        if 2 * lds * 2 > self.max_shared_memory:
+        buffers = 1 if single_buffer else 2
+        if buffers * lds * 2 > self.max_shared_memory:
             return False
         if wm * wn > 32:
             return False
@@ -219,6 +226,7 @@ class WMMATuner:
                 str(d['warps_m']), str(d['warps_n']),
                 str(d['warp_tile_m']), str(d['warp_tile_n']),
                 str(d['k_slices']),
+                str(d['single_buffer']),
                 str(d['swizzle']),
                 str(d['bits']),
                 str(la), str(lb), str(lc), self.gpu_arch, self.type_str
@@ -730,7 +738,7 @@ Examples:
             c = r['config']
             print(f"  {lk}: {c['warps_m']},{c['warps_n']},"
                   f"{c['warp_tile_m']},{c['warp_tile_n']},"
-                  f"{c['k_slices']},{c['swizzle']},{c['bits']}"
+                  f"{c['k_slices']},{c['single_buffer']},{c['swizzle']},{c['bits']}"
                   f" -> {r['avg_time_ms']:.3f}ms "
                   f"({r['evaluations']} evals)")
             total_evals += r['evaluations']

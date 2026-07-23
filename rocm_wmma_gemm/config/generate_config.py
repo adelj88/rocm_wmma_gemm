@@ -28,9 +28,9 @@ def load_configs(f16_config_file, f32_config_file=None):
         c = conf['config']
         unique_configs.add((c['warps_m'], c['warps_n'],
                             c['warp_tile_m'], c['warp_tile_n'],
-                            c['k_slices'], c['swizzle'], c['bits']))
+                            c['k_slices'], c['single_buffer'], c['swizzle'], c['bits']))
 
-    default_configs = [(4, 4, 4, 4, 1, 8, 256)]
+    default_configs = [(4, 4, 4, 4, 1, 0, 8, 256)]
     for dc in default_configs:
         if dc not in unique_configs:
             unique_configs.add(dc)
@@ -57,7 +57,7 @@ def generate_config_header(f16_config_file, output_file, f32_config_file=None):
         c = conf['config']
         config_tuple = (c['warps_m'], c['warps_n'],
                         c['warp_tile_m'], c['warp_tile_n'],
-                        c['k_slices'], c['swizzle'], c['bits'])
+                        c['k_slices'], c['single_buffer'], c['swizzle'], c['bits'])
         config_idx = unique_configs.index(config_tuple)
         size_layout_configs.setdefault((M, N, K), {})[(type_group, layout_key)] = config_idx
 
@@ -102,6 +102,7 @@ struct gemm_params
     int warp_tile_m;
     int warp_tile_n;
     int k_slices;
+    int single_buffer;
     int swizzle;
     int bits;
 }};
@@ -109,17 +110,17 @@ struct gemm_params
 namespace detail
 {{
     // Kernel configuration tuple
-    using kernel_config = std::tuple<int, int, int, int, int, int, int>;
+    using kernel_config = std::tuple<int, int, int, int, int, int, int, int>;
 
     // All unique kernel configurations
     static constexpr std::array<kernel_config, KERNEL_VARIANTS> kernel_configs = {{
 """
 
     # Generate config array
-    for i, (wm, wn, wtm, wtn, k_slices, swizzle, bits) in enumerate(unique_configs):
-        code += f"        std::tuple<int, int, int, int, int, int, int>{{{wm}, {wn}, {wtm}, {wtn}, {k_slices}, {swizzle}, {bits}}}"
+    for i, (wm, wn, wtm, wtn, k_slices, single_buffer, swizzle, bits) in enumerate(unique_configs):
+        code += f"        std::tuple<int, int, int, int, int, int, int, int>{{{wm}, {wn}, {wtm}, {wtn}, {k_slices}, {single_buffer}, {swizzle}, {bits}}}"
         code += "," if i < len(unique_configs) - 1 else ""
-        code += f" // Config {i}: warps({wm},{wn}) tiles({wtm},{wtn}) k_slices({k_slices}) swizzle({swizzle}) bits({bits})\n"
+        code += f" // Config {i}: warps({wm},{wn}) tiles({wtm},{wtn}) k_slices({k_slices}) single_buffer({single_buffer}) swizzle({swizzle}) bits({bits})\n"
 
     code += f"""    }};
 
@@ -300,7 +301,8 @@ constexpr gemm_params get_gemm_params(size_t m, size_t n, size_t k,
         std::get<3>(config),
         std::get<4>(config),
         std::get<5>(config),
-        std::get<6>(config)
+        std::get<6>(config),
+        std::get<7>(config)
     };
 }
 
@@ -316,8 +318,8 @@ def config_signature(config_tuple, layout_str):
     Used for both filenames and getter symbols so a kernel keeps the same identity
     regardless of its position in the config list. Only genuinely new or changed
     configs churn; inserting or reordering others leaves their files untouched."""
-    wm, wn, wtm, wtn, k_slices, swizzle, bits = config_tuple
-    return f"w{wm}x{wn}_t{wtm}x{wtn}_k{k_slices}_s{swizzle}_b{bits}_{layout_str}"
+    wm, wn, wtm, wtn, k_slices, single_buffer, swizzle, bits = config_tuple
+    return f"w{wm}x{wn}_t{wtm}x{wtn}_k{k_slices}_sb{single_buffer}_s{swizzle}_b{bits}_{layout_str}"
 
 
 def write_if_changed(filepath, content):
@@ -363,7 +365,7 @@ def generate_kernel_sources(f16_config_file, output_dir, f32_config_file=None):
         config_tuple = (
             cfg['warps_m'], cfg['warps_n'],
             cfg['warp_tile_m'], cfg['warp_tile_n'],
-            cfg['k_slices'], cfg['swizzle'], cfg['bits']
+            cfg['k_slices'], cfg['single_buffer'], cfg['swizzle'], cfg['bits']
         )
         layout_key = (layout['A'], layout['B'], layout['C'])
 
@@ -371,7 +373,7 @@ def generate_kernel_sources(f16_config_file, output_dir, f32_config_file=None):
             continue
         seen_combinations.add((config_tuple, layout_key))
 
-        wm, wn, wtm, wtn, k_slices, swizzle_val, bits = config_tuple
+        wm, wn, wtm, wtn, k_slices, single_buffer, swizzle_val, bits = config_tuple
         layout_a, layout_b, layout_c = layout_key
         layout_str = layout_str_of(layout)
         sig        = config_signature(config_tuple, layout_str)
@@ -381,7 +383,7 @@ def generate_kernel_sources(f16_config_file, output_dir, f32_config_file=None):
         file_list.append(filename)
 
         code = f"""// Auto-generated kernel instantiation file - DO NOT EDIT
-// Config: warps({wm},{wn}) tiles({wtm},{wtn}) k_slices({k_slices}) swizzle({swizzle_val}) bits({bits})
+// Config: warps({wm},{wn}) tiles({wtm},{wtn}) k_slices({k_slices}) single_buffer({single_buffer}) swizzle({swizzle_val}) bits({bits})
 // Layout: A={layout_a}, B={layout_b}, C={layout_c}
 
 #include <rocm_wmma_gemm/kernel/kernel.hpp>
@@ -397,13 +399,13 @@ namespace rocm_wmma_gemm
             code += f"""extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_aligned() {{
     return (void*)&kernel_gemm_impl<{t_type}, {u_type},
         m_layout::{layout_c}, m_layout::{layout_a}, m_layout::{layout_b},
-        {wm}, {wn}, {wtm}, {wtn}, {k_slices}, {swizzle_val}, {bits}, 1>::run;
+        {wm}, {wn}, {wtm}, {wtn}, {k_slices}, {single_buffer}, {swizzle_val}, {bits}, 1>::run;
 }}
 
 extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned() {{
     return (void*)&kernel_gemm_impl<{t_type}, {u_type},
         m_layout::{layout_c}, m_layout::{layout_a}, m_layout::{layout_b},
-        {wm}, {wn}, {wtm}, {wtn}, {k_slices}, {swizzle_val}, {bits}, 0>::run;
+        {wm}, {wn}, {wtm}, {wtn}, {k_slices}, {single_buffer}, {swizzle_val}, {bits}, 0>::run;
 }}
 
 """
@@ -446,10 +448,10 @@ def generate_kernel_lookup(f16_config_file, output_dir, file_list, f32_config_fi
         cfg = conf['config']
         unique_configs_set.add((cfg['warps_m'], cfg['warps_n'],
                                 cfg['warp_tile_m'], cfg['warp_tile_n'],
-                                cfg['k_slices'],
+                                cfg['k_slices'], cfg['single_buffer'],
                                 cfg['swizzle'], cfg['bits']))
 
-    default_configs = [(4, 4, 4, 4, 1, 8, 256)]
+    default_configs = [(4, 4, 4, 4, 1, 0, 8, 256)]
     for dc in default_configs:
         if dc not in unique_configs_set:
             unique_configs_set.add(dc)
@@ -487,7 +489,7 @@ def generate_kernel_lookup(f16_config_file, output_dir, file_list, f32_config_fi
         config_tuple = (
             cfg['warps_m'], cfg['warps_n'],
             cfg['warp_tile_m'], cfg['warp_tile_n'],
-            cfg['k_slices'], cfg['swizzle'], cfg['bits']
+            cfg['k_slices'], cfg['single_buffer'], cfg['swizzle'], cfg['bits']
         )
         layout_tuple = (layout['A'], layout['B'], layout['C'])
 
@@ -525,7 +527,7 @@ static void* kernel_table[{num_configs}][4][8][2] = {{
 """
 
     for config_idx, config_tuple in enumerate(unique_configs):
-        code += f"    // Config {config_idx}: warps({config_tuple[0]},{config_tuple[1]}) tiles({config_tuple[2]},{config_tuple[3]}) k_slices({config_tuple[4]}) swizzle({config_tuple[5]}) bits({config_tuple[6]})\n"
+        code += f"    // Config {config_idx}: warps({config_tuple[0]},{config_tuple[1]}) tiles({config_tuple[2]},{config_tuple[3]}) k_slices({config_tuple[4]}) single_buffer({config_tuple[5]}) swizzle({config_tuple[6]}) bits({config_tuple[7]})\n"
         code += "    {\n"
 
         for type_idx, (_, _, t_name, u_name) in enumerate(type_pairs):

@@ -36,7 +36,7 @@ def _parse_benchmark_output(output):
 def evaluate_config_once(M, N, K, la, lb, lc, config, gpu_arch, type_str="f16_f16"):
     """Compiles and runs the kernel configuration on the GPU ONE time, returning execution time."""
     pnames = ['warps_m', 'warps_n', 'warp_tile_m', 'warp_tile_n',
-              'k_slices', 'swizzle', 'bits']
+              'k_slices', 'single_buffer', 'swizzle', 'bits']
 
     # config could be a dict or a tuple. Handle both.
     if isinstance(config, dict):
@@ -51,6 +51,7 @@ def evaluate_config_once(M, N, K, la, lb, lc, config, gpu_arch, type_str="f16_f1
             str(d['warps_m']), str(d['warps_n']),
             str(d['warp_tile_m']), str(d['warp_tile_n']),
             str(d['k_slices']),
+            str(d['single_buffer']),
             str(d['swizzle']),
             str(d['bits']),
             str(la), str(lb), str(lc), gpu_arch, type_str
@@ -117,7 +118,7 @@ def load_existing_json(path):
             c = e['config']
 
             pnames = ['warps_m', 'warps_n', 'warp_tile_m', 'warp_tile_n',
-                      'k_slices', 'swizzle', 'bits']
+                      'k_slices', 'single_buffer', 'swizzle', 'bits']
 
             tuple_cfg = tuple(
                 int(c[p]) if isinstance(c[p], (int, float)) else c[p]
@@ -131,7 +132,7 @@ def load_existing_json(path):
 
 def tuple_to_dict(config_tuple):
     pnames = ['warps_m', 'warps_n', 'warp_tile_m', 'warp_tile_n',
-              'k_slices', 'swizzle', 'bits']
+              'k_slices', 'single_buffer', 'swizzle', 'bits']
     return {name: config_tuple[i] for i, name in enumerate(pnames)}
 
 def save_json(merged_data, output_path):

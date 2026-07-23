@@ -97,6 +97,8 @@ struct wave_config<m_layout::row_major, m_layout::col_major, warps_m, warps_n>
  * @tparam warp_tile_m Number of WMMA tiles per warp in the M dimension.
  * @tparam warp_tile_n Number of WMMA tiles per warp in the N dimension.
  * @tparam k_slices Number of wmma_tile-sized K-slices packed into one block.
+ * @tparam single_buffer 1 = single LDS buffer (half LDS, read-sync-write, direct C store)
+ *                       for higher occupancy; 0 = double buffer (software-pipelined).
  * @tparam swizzle Swizzle size for the block mapping.
  * @tparam bits Vectorization bit width for memory loads.
  * @tparam is_aligned True if the global matrix dimensions are strictly aligned to the load width.
@@ -111,6 +113,7 @@ template<class T,
          int      warp_tile_m,
          int      warp_tile_n,
          int      k_slices,
+         int      single_buffer,
          int      swizzle,
          int      bits,
          int      is_aligned>
@@ -135,6 +138,15 @@ __device__ __forceinline__ void gemm_impl(
     constexpr int stride_b = block_k + padding_b;
     constexpr int lds_size = (block_m * stride_a) + (stride_b * block_n);
 
+    // Single buffering halves the LDS tile (one buffer instead of the pipelined pair),
+    // holding the next tile in registers (already done by prefetch_fragment) and committing
+    // after a read-sync-write barrier — trading one extra __syncthreads per K-iteration and
+    // a direct (non-staged) C store for higher occupancy. Whether it wins is config- and
+    // size-dependent, so it is a tuned parameter rather than a compile-time heuristic.
+    // single_buffer == 0 is byte-identical to the double-buffered software pipeline.
+    constexpr bool use_single_buffer = (single_buffer != 0);
+    constexpr int  lds_buffers       = use_single_buffer ? 1 : 2;
+
     const int grid_m  = (M + block_m - 1) / block_m;
     const int grid_n  = (N + block_n - 1) / block_n;
     const int tile_id = blockIdx.x;
@@ -144,12 +156,10 @@ __device__ __forceinline__ void gemm_impl(
     int block_row, block_col;
     mapper().map_tile(tile_id, grid_m, grid_n, &block_row, &block_col);
 
-    __shared__ U lds_mem[2 * lds_size];
+    __shared__ U lds_mem[lds_buffers * lds_size];
 
     U* a_tiles_0 = lds_mem;
-    U* a_tiles_1 = lds_mem + lds_size;
     U* b_tiles_0 = lds_mem + (block_m * stride_a);
-    U* b_tiles_1 = lds_mem + lds_size + (block_m * stride_a);
 
     constexpr int full_block = warp_size * warps_m * warps_n;
     constexpr int half_block = full_block / 2;
@@ -224,10 +234,12 @@ __device__ __forceinline__ void gemm_impl(
     regs_b.commit(b_tiles_0, tid);
     __syncthreads();
 
+    // In double-buffer mode current/next alternate between the two LDS halves; in
+    // single-buffer mode there is one buffer and next_* alias current_* (unused).
     U* current_a = a_tiles_0;
     U* current_b = b_tiles_0;
-    U* next_a    = a_tiles_1;
-    U* next_b    = b_tiles_1;
+    U* next_a    = use_single_buffer ? a_tiles_0 : (lds_mem + lds_size);
+    U* next_b    = use_single_buffer ? b_tiles_0 : (lds_mem + lds_size + (block_m * stride_a));
 
     constexpr bool   warp_m_is_major = warp_tile_m >= warp_tile_n;
     constexpr size_t warp_inner_max  = warp_m_is_major ? warp_tile_n : warp_tile_m;
@@ -389,21 +401,37 @@ __device__ __forceinline__ void gemm_impl(
         const U* next_A = A_tile_ptr + global_mult_A;
         const U* next_B = B_tile_ptr + global_mult_B;
 
+        // Stages the next tile global->regs (partial_prefetch) while computing the current
+        // tile from LDS (load_matrix).
         run_fold.template operator()<true>(ca0, cb0, next_A, next_B);
-
-        regs_a.commit(next_a, tid);
-        regs_b.commit(next_b, tid);
-
-        U* temp_a = current_a;
-        U* temp_b = current_b;
-        current_a = next_a;
-        current_b = next_b;
-        next_a    = temp_a;
-        next_b    = temp_b;
 
         A_tile_ptr += global_mult_A;
         B_tile_ptr += global_mult_B;
-        __syncthreads();
+
+        if constexpr(use_single_buffer)
+        {
+            // Read-sync-write: the next commit overwrites the same buffer run_fold just
+            // read, so every load_matrix read must retire before the commit stores begin.
+            __syncthreads();
+            regs_a.commit(current_a, tid);
+            regs_b.commit(current_b, tid);
+            __syncthreads();
+        }
+        else
+        {
+            // Double buffer: commit the next tile into the free half while the current
+            // half is still being read, then swap. One barrier suffices.
+            regs_a.commit(next_a, tid);
+            regs_b.commit(next_b, tid);
+
+            U* temp_a = current_a;
+            U* temp_b = current_b;
+            current_a = next_a;
+            current_b = next_b;
+            next_a    = temp_a;
+            next_b    = temp_b;
+            __syncthreads();
+        }
     }
 
     const U* ca0 = current_a + warp_offset_A;
@@ -413,122 +441,160 @@ __device__ __forceinline__ void gemm_impl(
 
     __syncthreads();
 
-    constexpr bool is_col_major = (LAYOUT_C == m_layout::col_major);
-
-    constexpr int chunk_rows = wmma_tile;
-    constexpr int chunk_cols = wmma_tile;
-
-    constexpr int num_chunks = is_col_major ? (warps_n * warp_tile_n) : (warps_m * warp_tile_m);
-    constexpr int available_bytes  = 2 * lds_size * static_cast<int>(sizeof(U));
-    constexpr int chunk_unit_bytes = is_col_major
-                                         ? (block_m * chunk_cols * static_cast<int>(sizeof(T)))
-                                         : (chunk_rows * block_n * static_cast<int>(sizeof(T)));
-
-    // Group multiple chunks into one store/flush pass to reduce barriers
-    constexpr int chunk_multiple = []() constexpr
+    // Single-buffer halves lds_mem, which is too small to stage the full C tile for the
+    // chunked LDS epilogue (the chunk staging assumes the 2x buffer). Write fragments
+    // straight to global instead. The chunked (coalesced) path is kept for double buffer.
+    if constexpr(use_single_buffer)
     {
-        for(int m = num_chunks; m >= 1; --m)
+        // One row of the fragment grid: fold over wn with wm fixed as a template param
+        // (avoids nesting a pack expansion inside another pack's expansion).
+        auto store_row = [&]<size_t wm>()
         {
-            if(num_chunks % m == 0 && m * chunk_unit_bytes <= available_bytes)
+            [&]<size_t... wn>(std::index_sequence<wn...>)
             {
-                return m;
-            }
-        }
-        return 1;
-    }();
+                (store_matrix<LAYOUT_C, false>(
+                     C,
+                     c_frags[wm][wn],
+                     block_row + warp_m_base + static_cast<int>(wm) * wmma_tile + half_warp_id,
+                     block_col + warp_n_base + static_cast<int>(wn) * wmma_tile + half_lane,
+                     M,
+                     N),
+                 ...);
+            }(std::make_index_sequence<warp_tile_n>{});
+        };
 
-    constexpr int num_groups = num_chunks / chunk_multiple;
-    constexpr int group_cols = is_col_major ? chunk_multiple * chunk_cols : chunk_cols;
-    constexpr int group_rows = is_col_major ? chunk_rows : chunk_multiple * chunk_rows;
-    constexpr int group_step = is_col_major ? group_cols : group_rows;
-    constexpr int transfer_m = is_col_major ? block_m : group_step;
-    constexpr int transfer_n = is_col_major ? group_step : block_n;
-
-    T* c_buf = reinterpret_cast<T*>(lds_mem);
-    shared_to_global_store<LAYOUT_C, bits, full_block, transfer_m, transfer_n, is_aligned, T>
-        store_c(C, static_cast<unsigned>(M) * static_cast<unsigned>(N));
-
-    // Stores a chunk to LDS before block-wide flush
-    auto store_chunk = [&]<size_t ci>(T* buf, int local_offset)
+        [&]<size_t... wm>(std::index_sequence<wm...>)
+        { (store_row.template operator()<wm>(), ...); }(std::make_index_sequence<warp_tile_m>{});
+    }
+    else
     {
-        if constexpr(is_col_major)
-        {
-            constexpr int responsible_warp_col = static_cast<int>(ci) / warp_tile_n;
-            constexpr int wn_idx               = static_cast<int>(ci) % warp_tile_n;
+        constexpr bool is_col_major = (LAYOUT_C == m_layout::col_major);
 
-            if(warp_col == responsible_warp_col)
+        constexpr int chunk_rows = wmma_tile;
+        constexpr int chunk_cols = wmma_tile;
+
+        constexpr int num_chunks = is_col_major ? (warps_n * warp_tile_n) : (warps_m * warp_tile_m);
+        constexpr int available_bytes  = lds_buffers * lds_size * static_cast<int>(sizeof(U));
+        constexpr int chunk_unit_bytes = is_col_major
+                                             ? (block_m * chunk_cols * static_cast<int>(sizeof(T)))
+                                             : (chunk_rows * block_n * static_cast<int>(sizeof(T)));
+
+        // Group multiple chunks into one store/flush pass to reduce barriers
+        constexpr int chunk_multiple = []() constexpr
+        {
+            for(int m = num_chunks; m >= 1; --m)
             {
-                [&]<size_t... wm>(std::index_sequence<wm...>)
+                if(num_chunks % m == 0 && m * chunk_unit_bytes <= available_bytes)
                 {
-                    (store_matrix<LAYOUT_C, true>(buf,
-                                                  c_frags[wm][wn_idx],
-                                                  warp_m_base + static_cast<int>(wm) * wmma_tile
-                                                      + half_warp_id,
-                                                  local_offset + half_lane,
-                                                  block_m,
-                                                  group_cols),
-                     ...);
-                }(std::make_index_sequence<warp_tile_m>{});
+                    return m;
+                }
             }
-        }
-        else
-        {
-            constexpr int responsible_warp_row = static_cast<int>(ci) / warp_tile_m;
-            constexpr int wm_idx               = static_cast<int>(ci) % warp_tile_m;
+            return 1;
+        }();
 
-            if(warp_row == responsible_warp_row)
+        constexpr int num_groups = num_chunks / chunk_multiple;
+        constexpr int group_cols = is_col_major ? chunk_multiple * chunk_cols : chunk_cols;
+        constexpr int group_rows = is_col_major ? chunk_rows : chunk_multiple * chunk_rows;
+        constexpr int group_step = is_col_major ? group_cols : group_rows;
+        constexpr int transfer_m = is_col_major ? block_m : group_step;
+        constexpr int transfer_n = is_col_major ? group_step : block_n;
+
+        T* c_buf = reinterpret_cast<T*>(lds_mem);
+        shared_to_global_store<LAYOUT_C, bits, full_block, transfer_m, transfer_n, is_aligned, T>
+            store_c(C, static_cast<unsigned>(M) * static_cast<unsigned>(N));
+
+        // Stores a chunk to LDS before block-wide flush
+        auto store_chunk = [&]<size_t ci>(T* buf, int local_offset)
+        {
+            if constexpr(is_col_major)
             {
-                [&]<size_t... wn>(std::index_sequence<wn...>)
+                constexpr int responsible_warp_col = static_cast<int>(ci) / warp_tile_n;
+                constexpr int wn_idx               = static_cast<int>(ci) % warp_tile_n;
+
+                if(warp_col == responsible_warp_col)
                 {
-                    (store_matrix<LAYOUT_C, true>(buf,
-                                                  c_frags[wm_idx][wn],
-                                                  local_offset + half_warp_id,
-                                                  warp_n_base + static_cast<int>(wn) * wmma_tile
-                                                      + half_lane,
-                                                  group_rows,
-                                                  block_n),
-                     ...);
-                }(std::make_index_sequence<warp_tile_n>{});
+                    [&]<size_t... wm>(std::index_sequence<wm...>)
+                    {
+                        (store_matrix<LAYOUT_C, true>(buf,
+                                                      c_frags[wm][wn_idx],
+                                                      warp_m_base + static_cast<int>(wm) * wmma_tile
+                                                          + half_warp_id,
+                                                      local_offset + half_lane,
+                                                      block_m,
+                                                      group_cols),
+                         ...);
+                    }(std::make_index_sequence<warp_tile_m>{});
+                }
             }
-        }
-    };
-
-    auto flush_group = [&]<size_t gi>(T* buf)
-    {
-        if constexpr(is_col_major)
-        {
-            store_c.store(buf, block_row, block_col + static_cast<int>(gi) * group_step, M, N, tid);
-        }
-        else
-        {
-            store_c.store(buf, block_row + static_cast<int>(gi) * group_step, block_col, M, N, tid);
-        }
-    };
-
-    // Store all chunks for group g
-    auto store_group = [&]<size_t g>()
-    {
-        [&]<size_t... li>(std::index_sequence<li...>)
-        {
-            (store_chunk.template operator()<g * chunk_multiple + li>(c_buf,
-                                                                      static_cast<int>(li)
-                                                                          * wmma_tile),
-             ...);
-        }(std::make_index_sequence<chunk_multiple>{});
-    };
-
-    [&]<size_t... gi>(std::index_sequence<gi...>)
-    {
-        (
-            [&]()
+            else
             {
-                store_group.template operator()<gi>();
-                __syncthreads();
-                flush_group.template operator()<gi>(c_buf);
-                __syncthreads();
-            }(),
-            ...);
-    }(std::make_index_sequence<num_groups>{});
+                constexpr int responsible_warp_row = static_cast<int>(ci) / warp_tile_m;
+                constexpr int wm_idx               = static_cast<int>(ci) % warp_tile_m;
+
+                if(warp_row == responsible_warp_row)
+                {
+                    [&]<size_t... wn>(std::index_sequence<wn...>)
+                    {
+                        (store_matrix<LAYOUT_C, true>(buf,
+                                                      c_frags[wm_idx][wn],
+                                                      local_offset + half_warp_id,
+                                                      warp_n_base + static_cast<int>(wn) * wmma_tile
+                                                          + half_lane,
+                                                      group_rows,
+                                                      block_n),
+                         ...);
+                    }(std::make_index_sequence<warp_tile_n>{});
+                }
+            }
+        };
+
+        auto flush_group = [&]<size_t gi>(T* buf)
+        {
+            if constexpr(is_col_major)
+            {
+                store_c.store(buf,
+                              block_row,
+                              block_col + static_cast<int>(gi) * group_step,
+                              M,
+                              N,
+                              tid);
+            }
+            else
+            {
+                store_c.store(buf,
+                              block_row + static_cast<int>(gi) * group_step,
+                              block_col,
+                              M,
+                              N,
+                              tid);
+            }
+        };
+
+        // Store all chunks for group g
+        auto store_group = [&]<size_t g>()
+        {
+            [&]<size_t... li>(std::index_sequence<li...>)
+            {
+                (store_chunk.template operator()<g * chunk_multiple + li>(c_buf,
+                                                                          static_cast<int>(li)
+                                                                              * wmma_tile),
+                 ...);
+            }(std::make_index_sequence<chunk_multiple>{});
+        };
+
+        [&]<size_t... gi>(std::index_sequence<gi...>)
+        {
+            (
+                [&]()
+                {
+                    store_group.template operator()<gi>();
+                    __syncthreads();
+                    flush_group.template operator()<gi>(c_buf);
+                    __syncthreads();
+                }(),
+                ...);
+        }(std::make_index_sequence<num_groups>{});
+    } // else: chunked double-buffer epilogue
 }
 
 /**
@@ -544,6 +610,8 @@ __device__ __forceinline__ void gemm_impl(
  * @tparam warp_tile_m Number of WMMA tiles per warp in the M dimension.
  * @tparam warp_tile_n Number of WMMA tiles per warp in the N dimension.
  * @tparam k_slices Number of wmma_tile-sized K-slices packed into one block.
+ * @tparam single_buffer 1 = single LDS buffer (half LDS, read-sync-write, direct C store)
+ *                       for higher occupancy; 0 = double buffer (software-pipelined).
  * @tparam swizzle Swizzle size for the block mapping.
  * @tparam bits Vectorization bit width for memory loads.
  * @tparam is_aligned True if the global matrix dimensions are strictly aligned to the load width.
@@ -558,6 +626,7 @@ template<class T,
          int      warp_tile_m,
          int      warp_tile_n,
          int      k_slices,
+         int      single_buffer,
          int      swizzle,
          int      bits,
          int      is_aligned>
@@ -588,6 +657,7 @@ struct kernel_gemm_impl
                   warp_tile_m,
                   warp_tile_n,
                   k_slices,
+                  single_buffer,
                   swizzle,
                   bits,
                   is_aligned>(C, A, B, M, N, K);
@@ -603,6 +673,7 @@ template<class T,
          int      warps_n,
          int      warp_tile_m,
          int      warp_tile_n,
+         int      single_buffer,
          int      swizzle,
          int      bits,
          int      is_aligned>
@@ -616,6 +687,7 @@ struct kernel_gemm_impl<T,
                         warp_tile_m,
                         warp_tile_n,
                         1,
+                        single_buffer,
                         swizzle,
                         bits,
                         is_aligned>
@@ -644,6 +716,7 @@ struct kernel_gemm_impl<T,
                   warp_tile_m,
                   warp_tile_n,
                   1, // k_slices = 1
+                  single_buffer,
                   swizzle,
                   bits,
                   is_aligned>(C, A, B, M, N, K);

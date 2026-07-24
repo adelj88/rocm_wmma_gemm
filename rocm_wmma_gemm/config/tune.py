@@ -216,6 +216,24 @@ class WMMATuner:
                 if m: return float(m.group(1))
         return None
 
+    def _warmup(self, M, N, K, la, lb, lc, config, rounds=5):
+        """Ramp the GPU to steady-state clocks/thermals before the first real measurement.
+
+        tune.py spawns one `./tuner` process per evaluation; GPU clocks idle down between
+        the build and the run, so the earliest configs of a fresh tune are measured cold and
+        read artificially slow/noisy (observed: stable bests only ever appear later, once the
+        GPU has been under sustained load). A warmup inside tuner.cpp only warms its own
+        process window; ramping here — across several throwaway process launches on the
+        largest size — leaves config #1 already at steady state. Timings are discarded.
+        """
+        print(f"  [warmup] {rounds} rounds at {M}x{N}x{K} to ramp GPU clocks...", flush=True)
+        for _ in range(rounds):
+            t = self._evaluate_config(M, N, K, la, lb, lc, config)
+            if t == float('inf'):
+                # config failed to compile/run; not fatal for a warmup, but note it.
+                print("  [warmup] warning: warmup config failed to run", flush=True)
+                break
+
     def _evaluate_config(self, M, N, K, la, lb, lc, config):
         """Compiles and runs the kernel configuration on the GPU."""
         d = self._config_to_dict(config)
@@ -562,6 +580,20 @@ class WMMATuner:
                         else:
                             print(f"  [Optimization] Input baseline won ({t_input:.3f}ms <= {t_shared:.3f}ms). Keeping full budget.")
                 # ----------------------------------------------
+
+                # Warm the GPU to steady-state clocks right before the search so the tune
+                # runs on a level playing field (early configs otherwise measured cold and
+                # penalized). Placed after the race — that comparison is relative (both
+                # configs measured back-to-back under the same state), so it is fair cold;
+                # the long search is what needs warm clocks. Warm with the config actually
+                # being tuned (baseline), else a valid fallback. Timings discarded.
+                warm_cfg = baseline
+                if warm_cfg is None:
+                    lv = [c for c in self.valid_configs
+                          if self._check_constraints(c, la, lb, lc)]
+                    warm_cfg = lv[0] if lv else None
+                if warm_cfg is not None:
+                    self._warmup(M, N, K, la, lb, lc, warm_cfg)
 
                 result = self.tune_layout(
                     M, N, K, la, lb, lc, current_budget, baseline)

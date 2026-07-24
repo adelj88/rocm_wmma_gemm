@@ -227,11 +227,15 @@ template<m_layout ACCESS,
          int      BLOCK_M,
          int      BLOCK_N,
          bool     IS_ALIGNED,
-         class T>
+         class T,
+         int LDS_PAD = 0>
 class shared_to_global_store
 {
-    static constexpr int contig_dim   = (ACCESS == m_layout::row_major) ? BLOCK_N : BLOCK_M;
-    static constexpr int iter_dim     = (ACCESS == m_layout::row_major) ? BLOCK_M : BLOCK_N;
+    static constexpr int contig_dim = (ACCESS == m_layout::row_major) ? BLOCK_N : BLOCK_M;
+    static constexpr int iter_dim   = (ACCESS == m_layout::row_major) ? BLOCK_M : BLOCK_N;
+    // LDS staging pitch along the contiguous dim. Padding it staggers bank access to kill
+    // the write/read bank conflict for the col-major-C epilogue; 0 = compact (today).
+    static constexpr int lds_pitch    = contig_dim + LDS_PAD;
     static constexpr int contig_bytes = contig_dim * sizeof(T);
     static constexpr int max_bytes    = MAX_BITS / 8;
 
@@ -331,11 +335,13 @@ public:
      */
     __device__ __forceinline__ void store(const T* input, int row, int col, int M, int N, int tid)
     {
-        const int lead_dim   = (ACCESS == m_layout::row_major) ? N : M;
-        const int base_idx   = tid * vector_width;
-        int       liter      = base_idx / contig_dim;
-        int       lcontig    = base_idx % contig_dim;
-        int       curr_sload = base_idx;
+        const int lead_dim = (ACCESS == m_layout::row_major) ? N : M;
+        const int base_idx = tid * vector_width;
+        int       liter    = base_idx / contig_dim;
+        int       lcontig  = base_idx % contig_dim;
+        // LDS read cursor uses the (possibly padded) staging pitch; the global store cursor
+        // (curr_gstore) uses the real lead_dim. They diverge only when LDS_PAD != 0.
+        int curr_sload = liter * lds_pitch + lcontig;
 
         int grow        = (ACCESS == m_layout::row_major) ? (row + liter) : (row + lcontig);
         int gcol        = (ACCESS == m_layout::row_major) ? (col + lcontig) : (col + liter);
@@ -380,17 +386,19 @@ public:
                 = (ACCESS == m_layout::row_major) ? (col + lcontig) : (col + liter);
             do_store(curr_gstore, curr_sload, local_grow, local_gcol);
 
-            curr_sload += step_elems;
+            curr_sload += iter_inc * lds_pitch;
             curr_gstore += iter_inc * lead_dim;
             liter += iter_inc;
             if constexpr(off_inc != 0)
             {
                 lcontig += off_inc;
+                curr_sload += off_inc;
                 curr_gstore += off_inc;
                 if(lcontig >= contig_dim)
                 {
                     lcontig -= contig_dim;
                     liter += 1;
+                    curr_sload += lds_pitch - contig_dim;
                     curr_gstore += lead_dim - contig_dim;
                 }
             }
@@ -407,17 +415,19 @@ public:
                 do_store(curr_gstore, curr_sload, local_grow, local_gcol);
             }
 
-            curr_sload += step_elems;
+            curr_sload += iter_inc * lds_pitch;
             curr_gstore += iter_inc * lead_dim;
             liter += iter_inc;
             if constexpr(off_inc != 0)
             {
                 lcontig += off_inc;
+                curr_sload += off_inc;
                 curr_gstore += off_inc;
                 if(lcontig >= contig_dim)
                 {
                     lcontig -= contig_dim;
                     liter += 1;
+                    curr_sload += lds_pitch - contig_dim;
                     curr_gstore += lead_dim - contig_dim;
                 }
             }

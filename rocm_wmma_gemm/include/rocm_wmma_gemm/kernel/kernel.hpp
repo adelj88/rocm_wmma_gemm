@@ -473,11 +473,18 @@ __device__ __forceinline__ void gemm_impl(
         constexpr int chunk_rows = wmma_tile;
         constexpr int chunk_cols = wmma_tile;
 
+        // Pad the col-major-C staging pitch (LDS column stride = block_m) to break the bank
+        // conflict where consecutive lanes' fragment stores land in the same bank (block_m a
+        // multiple of 32 banks). +2 staggers them. Row-major C is unaffected. Accounted for in
+        // chunk_unit_bytes below so the group-fit never overflows the LDS buffer.
+        constexpr int c_pad         = is_col_major ? 2 : 0;
+        constexpr int c_store_pitch = block_m + c_pad; // padded LDS column stride for col-major C
+
         constexpr int num_chunks = is_col_major ? (warps_n * warp_tile_n) : (warps_m * warp_tile_m);
-        constexpr int available_bytes  = lds_buffers * lds_size * static_cast<int>(sizeof(U));
-        constexpr int chunk_unit_bytes = is_col_major
-                                             ? (block_m * chunk_cols * static_cast<int>(sizeof(T)))
-                                             : (chunk_rows * block_n * static_cast<int>(sizeof(T)));
+        constexpr int available_bytes = lds_buffers * lds_size * static_cast<int>(sizeof(U));
+        constexpr int chunk_unit_bytes
+            = is_col_major ? (c_store_pitch * chunk_cols * static_cast<int>(sizeof(T)))
+                           : (chunk_rows * block_n * static_cast<int>(sizeof(T)));
 
         // Group multiple chunks into one store/flush pass to reduce barriers
         constexpr int chunk_multiple = []() constexpr
@@ -500,7 +507,14 @@ __device__ __forceinline__ void gemm_impl(
         constexpr int transfer_n = is_col_major ? group_step : block_n;
 
         T* c_buf = reinterpret_cast<T*>(lds_mem);
-        shared_to_global_store<LAYOUT_C, bits, full_block, transfer_m, transfer_n, is_aligned, T>
+        shared_to_global_store<LAYOUT_C,
+                               bits,
+                               full_block,
+                               transfer_m,
+                               transfer_n,
+                               is_aligned,
+                               T,
+                               c_pad>
             store_c(C, static_cast<unsigned>(M) * static_cast<unsigned>(N));
 
         // Stores a chunk to LDS before block-wide flush
@@ -520,7 +534,7 @@ __device__ __forceinline__ void gemm_impl(
                                                       warp_m_base + static_cast<int>(wm) * wmma_tile
                                                           + half_warp_id,
                                                       local_offset + half_lane,
-                                                      block_m,
+                                                      c_store_pitch,
                                                       group_cols),
                          ...);
                     }(std::make_index_sequence<warp_tile_m>{});

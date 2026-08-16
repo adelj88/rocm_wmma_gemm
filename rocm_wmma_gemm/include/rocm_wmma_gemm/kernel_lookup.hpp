@@ -34,7 +34,7 @@ namespace rocm_wmma_gemm
  * @brief Retrieves the kernel function pointer from the pre-compiled static table.
  *
  * @param config_idx Configuration index (obtained from `find_best_config`).
- * @param type_idx Type pair index (0=half-half, 1=float-half, 2=bf16-bf16, 3=float-bf16).
+ * @param type_idx Group-local type index keyed on input type U (0=U is half, 1=U is bfloat16).
  * @param layout_idx Layout combination index (0=rrr, 1=rrc, 2=rcr, 3=rcc, 4=crr, 5=crc, 6=ccr, 7=ccc).
  * @return void* Pointer to the matching kernel function, or nullptr if not available.
  */

@@ -94,10 +94,7 @@ Testing on AMD RX 7900 GRE (gfx1100) and 8060S (gfx1151) reveals distinct perfor
 ### Automatic Kernel Tuning
 Finding the absolute best kernel configuration (like block sizes, warps, k-slices, swizzle, etc.) is tricky. GPU tuning is highly intertwined—changing one parameter often means you have to adjust another for it to stay fast. On top of that, running thousands of kernels to see what works best is slow.
 
-To solve this, `tune.py` uses a **Surrogate-Assisted Evolutionary Algorithm**. In human terms:
-
-- **Smart Predictions Instead of Brute Force**: A Genetic Algorithm proposes new configuration ideas by mixing the best candidates found so far. Before wasting time actually compiling and benchmarking them on the GPU, a Random Forest model (the "surrogate") predicts how fast they will be. Only the ideas the model thinks are genuinely promising are benchmarked.
-- **Keeping Things Diverse (Crowding)**: To avoid getting stuck in a "local maximum", the algorithm makes sure to keep a diverse set of good configurations across different structural families, preventing it from converging on just one idea too early.
+To solve this, `tune.py` uses an **Estimation-of-Distribution search Algorithm**.
 
 #### **Config file naming**
 Tuned configs are stored per-arch per-type-group:

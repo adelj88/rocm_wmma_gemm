@@ -211,10 +211,20 @@ __host__ void
         size_t,                                                                               \
         hipStream_t&);
 
+// A group macro selects the externs for one accumulator group; without one (e.g. a
+// consumer using the runtime loader), all type pairs are declared.
+#if defined(WMMA_ACC_GROUP_ACC16)
+DECLARE_GEMM_FOR_TYPES(half, half)
+DECLARE_GEMM_FOR_TYPES(__hip_bfloat16, __hip_bfloat16)
+#elif defined(WMMA_ACC_GROUP_ACCF32)
+DECLARE_GEMM_FOR_TYPES(float, half)
+DECLARE_GEMM_FOR_TYPES(float, __hip_bfloat16)
+#else
 DECLARE_GEMM_FOR_TYPES(half, half)
 DECLARE_GEMM_FOR_TYPES(float, half)
 DECLARE_GEMM_FOR_TYPES(__hip_bfloat16, __hip_bfloat16)
 DECLARE_GEMM_FOR_TYPES(float, __hip_bfloat16)
+#endif
 
 } // namespace rocm_wmma_gemm
 

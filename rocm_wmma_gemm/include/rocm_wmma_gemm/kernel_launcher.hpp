@@ -74,13 +74,10 @@ struct kernel_launcher
                        dim3         block_dim,
                        hipStream_t& stream)
     {
-        // Compute type index (0-3)
-        constexpr size_t type_idx
-            = std::is_same_v<T, half> && std::is_same_v<U, half>                       ? 0
-              : std::is_same_v<T, float> && std::is_same_v<U, half>                    ? 1
-              : std::is_same_v<T, __hip_bfloat16> && std::is_same_v<U, __hip_bfloat16> ? 2
-              : std::is_same_v<T, float> && std::is_same_v<U, __hip_bfloat16>          ? 3
-                                                                                       : 0;
+        // Compute the group-local type index (0-1), keyed on the input type U.
+        // Each accumulator group's lookup table has two type slots: U=half -> 0,
+        // U=__hip_bfloat16 -> 1 (see generated kernel_lookup.cpp).
+        constexpr size_t type_idx = std::is_same_v<U, __hip_bfloat16> ? 1 : 0;
 
         // Compute layout index (0-7) based on (A,B,C) order to match lookup table
         constexpr size_t layout_idx

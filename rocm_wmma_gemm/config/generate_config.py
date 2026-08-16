@@ -3,49 +3,54 @@
 import json
 import argparse
 from pathlib import Path
-from collections import defaultdict
 
-def load_configs(f16_config_file, f32_config_file=None):
-    """Load one or two config files and tag each entry with its type_group.
-    type_group 0 = f16/bf16 (from f16 file), type_group 1 = f32 (from f32 file).
-    Returns (all_confs, unique_configs_sorted).
-    """
-    all_confs = []
+# Accumulator groups: map a group name to the (output C type, input A/B type) pairs it owns.
+# Each group is generated and compiled independently into its own library, so a config
+# tuned for one accumulator never spawns kernels for another. New groups (e.g. int8/int4
+# inputs accumulating into float) slot in as additional entries with their own config JSON,
+# leaving every existing group's generated files untouched.
+ACC_GROUPS = {
+    "acc16":  [("half", "half"), ("__hip_bfloat16", "__hip_bfloat16")],
+    "accf32": [("float", "half"), ("float", "__hip_bfloat16")],
+}
 
-    with open(f16_config_file, 'r') as f:
+# Synthetic default config appended to every group's config set. Its index is used as the
+# closest-match fallback (DEFAULT_CONFIG_IDX) when no tuned entry matches a query.
+DEFAULT_CONFIGS = [(4, 4, 4, 4, 1, 0, 8, 256)]
+
+
+def type_tag(cpp_type):
+    """Short tag used in generated symbol names: half->f16, __hip_bfloat16->bf16, float->f32."""
+    return cpp_type.replace('__hip_bfloat16', 'bf16').replace('half', 'f16').replace('float', 'f32')
+
+
+def load_config(config_file):
+    """Load a single accumulator group's config JSON.
+    Returns (configurations, unique_configs_sorted)."""
+    with open(config_file, 'r') as f:
         cfg = json.load(f)
-    for conf in cfg['configurations']:
-        all_confs.append((conf, 0))  # type_group 0
-
-    if f32_config_file:
-        with open(f32_config_file, 'r') as f:
-            cfg = json.load(f)
-        for conf in cfg['configurations']:
-            all_confs.append((conf, 1))  # type_group 1
+    confs = cfg['configurations']
 
     unique_configs = set()
-    for conf, _ in all_confs:
+    for conf in confs:
         c = conf['config']
         unique_configs.add((c['warps_m'], c['warps_n'],
                             c['warp_tile_m'], c['warp_tile_n'],
                             c['k_slices'], c['single_buffer'], c['swizzle'], c['bits']))
 
-    default_configs = [(4, 4, 4, 4, 1, 0, 8, 256)]
-    for dc in default_configs:
-        if dc not in unique_configs:
-            unique_configs.add(dc)
+    for dc in DEFAULT_CONFIGS:
+        unique_configs.add(dc)
 
-    return all_confs, sorted(list(unique_configs))
+    return confs, sorted(list(unique_configs))
 
 
-def generate_config_header(f16_config_file, output_file, f32_config_file=None):
-    all_confs, unique_configs = load_configs(f16_config_file, f32_config_file)
+def generate_config_header(config_file, output_file):
+    confs, unique_configs = load_config(config_file)
     num_configs = len(unique_configs)
 
-    # Build sorted_config_map entries: one per (type_group, M, N, K, layouts).
-    # type_group is included in config_key so f32 entries are distinct from f16.
+    # Build sorted_config_map entries: one per (M, N, K, layouts).
     size_layout_configs = {}
-    for conf, type_group in all_confs:
+    for conf in confs:
         range_info = conf['range']
         M, N, K = range_info['M'], range_info['N'], range_info['K']
         layout_dict = conf['layout']
@@ -59,16 +64,16 @@ def generate_config_header(f16_config_file, output_file, f32_config_file=None):
                         c['warp_tile_m'], c['warp_tile_n'],
                         c['k_slices'], c['single_buffer'], c['swizzle'], c['bits'])
         config_idx = unique_configs.index(config_tuple)
-        size_layout_configs.setdefault((M, N, K), {})[(type_group, layout_key)] = config_idx
+        size_layout_configs.setdefault((M, N, K), {})[layout_key] = config_idx
 
     sorted_configs = []
     for (M, N, K), tl_map in size_layout_configs.items():
-        for (type_group, (a_layout, b_layout, c_layout)), config_idx in tl_map.items():
-            sorted_configs.append((M, N, K, type_group, a_layout, b_layout, c_layout, config_idx))
+        for (a_layout, b_layout, c_layout), config_idx in tl_map.items():
+            sorted_configs.append((M, N, K, a_layout, b_layout, c_layout, config_idx))
 
     def sort_key(x):
-        M, N, K, tg, a, b, c, _ = x
-        return (M, N, K, tg,
+        M, N, K, a, b, c, _ = x
+        return (M, N, K,
                 0 if a == 'row_major' else 1,
                 0 if b == 'row_major' else 1,
                 0 if c == 'row_major' else 1)
@@ -128,11 +133,9 @@ namespace detail
     static constexpr size_t DEFAULT_CONFIG_IDX = KERNEL_VARIANTS - 1;
 
     // Configuration lookup key.
-    // type_group: 0 = f16/bf16, 1 = f32 accumulator.
     struct config_key
     {{
         size_t m, n, k;
-        size_t type_group;
         m_layout layout_a, layout_b, layout_c;
 
         constexpr bool operator<(const config_key& other) const
@@ -140,7 +143,6 @@ namespace detail
             if(m != other.m) return m < other.m;
             if(n != other.n) return n < other.n;
             if(k != other.k) return k < other.k;
-            if(type_group != other.type_group) return type_group < other.type_group;
             if(layout_a != other.layout_a) return layout_a < other.layout_a;
             if(layout_b != other.layout_b) return layout_b < other.layout_b;
             return layout_c < other.layout_c;
@@ -149,7 +151,6 @@ namespace detail
         constexpr bool operator==(const config_key& other) const
         {{
             return m == other.m && n == other.n && k == other.k &&
-                   type_group == other.type_group &&
                    layout_a == other.layout_a && layout_b == other.layout_b &&
                    layout_c == other.layout_c;
         }}
@@ -160,21 +161,21 @@ namespace detail
 """
 
     # Generate sorted config array
-    for i, (M, N, K, type_group, a_layout, b_layout, c_layout, config_idx) in enumerate(sorted_configs):
+    for i, (M, N, K, a_layout, b_layout, c_layout, config_idx) in enumerate(sorted_configs):
         a_enum = f"m_layout::{a_layout}" if a_layout != "any" else "m_layout::row_major"
         b_enum = f"m_layout::{b_layout}" if b_layout != "any" else "m_layout::row_major"
         c_enum = f"m_layout::{c_layout}" if c_layout != "any" else "m_layout::row_major"
 
-        code += f"        {{{{{M}, {N}, {K}, {type_group}, {a_enum}, {b_enum}, {c_enum}}}, {config_idx}}}"
+        code += f"        {{{{{M}, {N}, {K}, {a_enum}, {b_enum}, {c_enum}}}, {config_idx}}}"
         code += "," if i < len(sorted_configs) - 1 else ""
-        code += f" // {M}x{N}x{K}, group={type_group}, A={a_layout}, B={b_layout}, C={c_layout}\n"
+        code += f" // {M}x{N}x{K}, A={a_layout}, B={b_layout}, C={c_layout}\n"
 
     code += """    }};
 
-    // Find closest configuration for a given type_group and layout.
-    // Strategy: closest K first, then closest M,N. Falls back to any layout if needed.
+    // Find closest configuration for a given layout.
+    // Strategy: closest K first, then closest M,N. Falls back to the default config only
+    // when no entry shares the requested layout.
     constexpr size_t find_closest_config(size_t m, size_t n, size_t k,
-                                         size_t type_group,
                                          m_layout layout_a,
                                          m_layout layout_b,
                                          m_layout layout_c)
@@ -191,85 +192,56 @@ namespace detail
             return dm * dm + dn * dn;
         };
 
-        auto search = [&](size_t tg) -> size_t
+        size_t closest_k = 0;
+        size_t min_k_diff = std::numeric_limits<size_t>::max();
+        bool found = false;
+
+        for(size_t i = 0; i < sorted_config_map.size(); ++i)
         {
-            size_t closest_k = 0;
-            size_t min_k_diff = std::numeric_limits<size_t>::max();
-            bool found = false;
-
-            for(size_t i = 0; i < sorted_config_map.size(); ++i)
+            const auto& key = sorted_config_map[i].first;
+            if(key.layout_a == layout_a && key.layout_b == layout_b && key.layout_c == layout_c)
             {
-                const auto& key = sorted_config_map[i].first;
-                if(key.type_group == tg &&
-                   key.layout_a == layout_a && key.layout_b == layout_b && key.layout_c == layout_c)
-                {
-                    found = true;
-                    size_t kd = (key.k > k) ? (key.k - k) : (k - key.k);
-                    if(kd < min_k_diff) { min_k_diff = kd; closest_k = key.k; }
-                }
+                found = true;
+                size_t kd = (key.k > k) ? (key.k - k) : (k - key.k);
+                if(kd < min_k_diff) { min_k_diff = kd; closest_k = key.k; }
             }
-
-            if(!found) return DEFAULT_CONFIG_IDX;
-
-            double min_dist = std::numeric_limits<double>::max();
-            size_t best = DEFAULT_CONFIG_IDX;
-            for(size_t i = 0; i < sorted_config_map.size(); ++i)
-            {
-                const auto& key = sorted_config_map[i].first;
-                if(key.type_group == tg && key.k == closest_k &&
-                   key.layout_a == layout_a && key.layout_b == layout_b && key.layout_c == layout_c)
-                {
-                    double d = mn_distance(m, n, key.m, key.n);
-                    if(d < min_dist) { min_dist = d; best = i; }
-                }
-            }
-            return sorted_config_map[best].second;
-        };
-
-        size_t result = search(type_group);
-        // Fall back to group 0 if no entries exist for requested type_group
-        if(result == DEFAULT_CONFIG_IDX && type_group != 0)
-        {
-            result = search(0);
         }
-        return result;
+
+        if(!found) return DEFAULT_CONFIG_IDX;
+
+        double min_dist = std::numeric_limits<double>::max();
+        size_t best = DEFAULT_CONFIG_IDX;
+        for(size_t i = 0; i < sorted_config_map.size(); ++i)
+        {
+            const auto& key = sorted_config_map[i].first;
+            if(key.k == closest_k &&
+               key.layout_a == layout_a && key.layout_b == layout_b && key.layout_c == layout_c)
+            {
+                double d = mn_distance(m, n, key.m, key.n);
+                if(d < min_dist) { min_dist = d; best = i; }
+            }
+        }
+        return sorted_config_map[best].second;
     }
 
-    // Find the best configuration for a given type_group using binary search.
-    // Falls back to type_group 0 (f16/bf16) when no dedicated config exists.
+    // Find the best configuration for a problem size and layout using binary search,
+    // falling back to closest-match when no exact entry exists.
     constexpr size_t find_best_config(size_t m, size_t n, size_t k,
-                                      size_t type_group,
                                       m_layout layout_a,
                                       m_layout layout_b,
                                       m_layout layout_c)
     {
-        auto search_exact = [&](size_t tg) -> size_t
+        config_key target{m, n, k, layout_a, layout_b, layout_c};
+        auto it = std::lower_bound(
+            sorted_config_map.begin(), sorted_config_map.end(),
+            std::make_pair(target, size_t(0)),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+        if(it != sorted_config_map.end() && it->first == target)
         {
-            config_key target{m, n, k, tg, layout_a, layout_b, layout_c};
-            auto it = std::lower_bound(
-                sorted_config_map.begin(), sorted_config_map.end(),
-                std::make_pair(target, size_t(0)),
-                [](const auto& a, const auto& b) { return a.first < b.first; });
-            if(it != sorted_config_map.end() && it->first == target)
-            {
-                return it->second;
-            }
-            return DEFAULT_CONFIG_IDX;
-        };
-
-        // Exact match for requested type_group
-        size_t result = search_exact(type_group);
-        if(result != DEFAULT_CONFIG_IDX) return result;
-
-        // Exact match for fallback group 0
-        if(type_group != 0)
-        {
-            result = search_exact(0);
-            if(result != DEFAULT_CONFIG_IDX) return result;
+            return it->second;
         }
 
-        // Closest match
-        return find_closest_config(m, n, k, type_group, layout_a, layout_b, layout_c);
+        return find_closest_config(m, n, k, layout_a, layout_b, layout_c);
     }
 
 } // namespace detail
@@ -288,10 +260,9 @@ namespace detail
 constexpr gemm_params get_gemm_params(size_t m, size_t n, size_t k,
                                        m_layout layout_c,
                                        m_layout layout_a,
-                                       m_layout layout_b,
-                                       size_t type_group = 0)
+                                       m_layout layout_b)
 {
-    const size_t config_idx = detail::find_best_config(m, n, k, type_group,
+    const size_t config_idx = detail::find_best_config(m, n, k,
                                                         layout_a, layout_b, layout_c);
     const auto& config = detail::kernel_configs[config_idx];
     return gemm_params{
@@ -336,31 +307,21 @@ def layout_str_of(layout):
     return f"{layout['A'][0]}{layout['B'][0]}{layout['C'][0]}"
 
 
-def generate_kernel_sources(f16_config_file, output_dir, f32_config_file=None):
-    """Generate one source file per (config, layout) containing both aligned and unaligned variants."""
-    all_confs, _ = load_configs(f16_config_file, f32_config_file)
-    # Flatten to just (conf, _) and deduplicate on config+layout (type_group doesn't
-    # affect kernel instantiation — both groups share the same kernel_gemm_impl indices)
-    config = {'configurations': [c for c, _ in all_confs]}
+def generate_kernel_sources(config_file, output_dir, type_pairs):
+    """Generate one source file per (config, layout) holding this group's type pairs
+    (aligned and unaligned variants)."""
+    confs, _ = load_config(config_file)
 
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-
-    type_pairs = [
-        ('half', 'half'),
-        ('float', 'half'),
-        ('__hip_bfloat16', '__hip_bfloat16'),
-        ('float', '__hip_bfloat16')
-    ]
 
     seen_combinations = set()
     file_list = []
     written = 0
 
-    for conf in config['configurations']:
+    for conf in confs:
         cfg = conf['config']
         layout = conf['layout']
-        range_info = conf['range']
 
         config_tuple = (
             cfg['warps_m'], cfg['warps_n'],
@@ -393,8 +354,8 @@ namespace rocm_wmma_gemm
 
 """
         for t_type, u_type in type_pairs:
-            t_name = t_type.replace('__hip_bfloat16', 'bf16').replace('half', 'f16').replace('float', 'f32')
-            u_name = u_type.replace('__hip_bfloat16', 'bf16').replace('half', 'f16').replace('float', 'f32')
+            t_name = type_tag(t_type)
+            u_name = type_tag(u_type)
 
             code += f"""extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_aligned() {{
     return (void*)&kernel_gemm_impl<{t_type}, {u_type},
@@ -423,9 +384,6 @@ extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned() {{
             stale.unlink()
             removed += 1
 
-    filelist_path = output_path / "kernel_sources.txt"
-    write_if_changed(filelist_path, "".join(f"{name}\n" for name in file_list))
-
     cmake_lines = ["# Auto-generated list of kernel source files\n", "set(KERNEL_INST_SOURCES\n"]
     cmake_lines += [f"    {output_path}/{name}\n" for name in file_list]
     cmake_lines.append(")\n")
@@ -434,37 +392,19 @@ extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned() {{
 
     print(f"Kernel sources: {len(file_list)} total, {written} written/updated, {removed} pruned")
 
-    generate_kernel_lookup(f16_config_file, output_path, file_list, f32_config_file)
+    generate_kernel_lookup(config_file, output_path, type_pairs)
 
     return file_list
 
 
-def generate_kernel_lookup(f16_config_file, output_dir, file_list, f32_config_file=None):
-    """Generate the kernel lookup implementation with static [config][type][layout][alignment] table"""
-    all_confs, unique_configs = load_configs(f16_config_file, f32_config_file)
-    # unique_configs already built by load_configs; rebuild for local use
-    unique_configs_set = set()
-    for conf, _ in all_confs:
-        cfg = conf['config']
-        unique_configs_set.add((cfg['warps_m'], cfg['warps_n'],
-                                cfg['warp_tile_m'], cfg['warp_tile_n'],
-                                cfg['k_slices'], cfg['single_buffer'],
-                                cfg['swizzle'], cfg['bits']))
-
-    default_configs = [(4, 4, 4, 4, 1, 0, 8, 256)]
-    for dc in default_configs:
-        if dc not in unique_configs_set:
-            unique_configs_set.add(dc)
-
-    unique_configs = sorted(list(unique_configs_set))
+def generate_kernel_lookup(config_file, output_dir, type_pairs):
+    """Generate the kernel lookup implementation with a static
+    [config][type][layout][alignment] table scoped to this accumulator group."""
+    _, unique_configs = load_config(config_file)
     num_configs = len(unique_configs)
 
-    type_pairs = [
-        ('half', 'half', 'f16', 'f16'),
-        ('float', 'half', 'f32', 'f16'),
-        ('__hip_bfloat16', '__hip_bfloat16', 'bf16', 'bf16'),
-        ('float', '__hip_bfloat16', 'f32', 'bf16')
-    ]
+    type_tags = [(type_tag(t), type_tag(u)) for t, u in type_pairs]
+    num_types = len(type_tags)
 
     layouts = [
         ('row_major', 'row_major', 'row_major', 'rrr'),
@@ -479,10 +419,11 @@ def generate_kernel_lookup(f16_config_file, output_dir, file_list, f32_config_fi
 
     # Build mapping from (config_tuple, layout_tuple) -> signature string.
     # Signature-based identity keeps getter symbols stable across config insert/reorder.
+    confs, _ = load_config(config_file)
     config_layout_to_sig = {}
     seen_combinations = set()
 
-    for conf, _ in all_confs:
+    for conf in confs:
         cfg = conf['config']
         layout = conf['layout']
 
@@ -513,24 +454,26 @@ namespace rocm_wmma_gemm
 
     # Forward declare all getters
     for (config_tuple, layout_tuple), sig in config_layout_to_sig.items():
-        for _, _, t_name, u_name in type_pairs:
+        for t_name, u_name in type_tags:
             code += f'extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_aligned();\n'
             code += f'extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned();\n'
+
+    type_idx_comment = ", ".join(f"{i}={t}-{u}" for i, (t, u) in enumerate(type_tags))
 
     code += f"""
 // Static kernel lookup table: [config_idx][type_idx][layout_idx][alignment_idx]
 // config_idx: 0 to {num_configs-1}
-// type_idx: 0=half-half, 1=float-half, 2=bf16-bf16, 3=float-bf16
+// type_idx: {type_idx_comment}
 // layout_idx: 0=rrr, 1=rrc, 2=rcr, 3=rcc, 4=crr, 5=crc, 6=ccr, 7=ccc
 // alignment_idx: 0=unaligned, 1=aligned
-static void* kernel_table[{num_configs}][4][8][2] = {{
+static void* kernel_table[{num_configs}][{num_types}][8][2] = {{
 """
 
     for config_idx, config_tuple in enumerate(unique_configs):
         code += f"    // Config {config_idx}: warps({config_tuple[0]},{config_tuple[1]}) tiles({config_tuple[2]},{config_tuple[3]}) k_slices({config_tuple[4]}) single_buffer({config_tuple[5]}) swizzle({config_tuple[6]}) bits({config_tuple[7]})\n"
         code += "    {\n"
 
-        for type_idx, (_, _, t_name, u_name) in enumerate(type_pairs):
+        for type_idx, (t_name, u_name) in enumerate(type_tags):
             code += "        {"
 
             for layout_idx, (layout_a, layout_b, layout_c, layout_str) in enumerate(layouts):
@@ -550,7 +493,7 @@ static void* kernel_table[{num_configs}][4][8][2] = {{
                     code += ", "
 
             code += "}"
-            if type_idx < 3:
+            if type_idx < num_types - 1:
                 code += ","
             code += "\n"
 
@@ -575,20 +518,24 @@ void* lookup_kernel(size_t config_idx, size_t type_idx, size_t layout_idx, size_
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Generate WMMA GEMM configuration header and kernel sources')
-    parser.add_argument('--f16-config', type=str, required=True,
-                        help='JSON config file for f16/bf16 type groups')
-    parser.add_argument('--f32-config', type=str, default=None,
-                        help='JSON config file for f32 accumulator type groups (optional)')
+    parser = argparse.ArgumentParser(
+        description='Generate WMMA GEMM configuration header and kernel sources for one '
+                    'accumulator group')
+    parser.add_argument('--config', type=str, required=True,
+                        help='JSON config file for this accumulator group')
+    parser.add_argument('--group', type=str, required=True, choices=list(ACC_GROUPS.keys()),
+                        help='Accumulator group name (selects the type pairs to generate)')
     parser.add_argument('output_file', type=str, help='Output header file')
     parser.add_argument('--kernel-dir', type=str, help='Output directory for kernel source files')
 
     args = parser.parse_args()
 
-    generate_config_header(args.f16_config, args.output_file, args.f32_config)
+    type_pairs = ACC_GROUPS[args.group]
+
+    generate_config_header(args.config, args.output_file)
 
     if args.kernel_dir:
-        generate_kernel_sources(args.f16_config, args.kernel_dir, args.f32_config)
+        generate_kernel_sources(args.config, args.kernel_dir, type_pairs)
 
 
 if __name__ == '__main__':

@@ -310,6 +310,23 @@ __device__ __forceinline__ void gemm_impl(
             (
                 [&]()
                 {
+                    if constexpr(do_prefetch)
+                    {
+                        constexpr size_t step = i / 2;
+                        if constexpr((i % 2) == 0)
+                        {
+                            regs_a.template partial_prefetch<step, prefetch_steps>(next_A,
+                                                                                   lead_a,
+                                                                                   tid);
+                        }
+                        else
+                        {
+                            regs_b.template partial_prefetch<step, prefetch_steps>(next_B,
+                                                                                   lead_b,
+                                                                                   tid);
+                        }
+                    }
+
                     constexpr size_t wm = get_wm(i);
                     constexpr size_t wn = get_wn(i);
 
@@ -363,32 +380,17 @@ __device__ __forceinline__ void gemm_impl(
                         }
                     }
 
-                    if constexpr(do_prefetch)
-                    {
-                        constexpr size_t step = i / 2;
-                        if constexpr((i % 2) == 0)
-                        {
-                            regs_a.template partial_prefetch<step, prefetch_steps>(next_A,
-                                                                                   lead_a,
-                                                                                   tid);
-                        }
-                        else
-                        {
-                            regs_b.template partial_prefetch<step, prefetch_steps>(next_B,
-                                                                                   lead_b,
-                                                                                   tid);
-                        }
-                    }
-
                     // Map local iteration to flat fragment arrays
                     constexpr size_t a_slice = warp_m_is_major ? 0 : (wn / warp_tile_n);
                     constexpr size_t b_slice = warp_m_is_major ? (wm / warp_tile_m) : 0;
                     constexpr size_t a_wmma  = wm + a_slice * warp_tile_m;
                     constexpr size_t b_wmma  = wn + b_slice * warp_tile_n;
 
+                    __builtin_amdgcn_s_setprio(1);
                     wmma(a_frag[a_wmma],
                          b_frag[b_wmma],
                          c_frags[wm % warp_tile_m][wn % warp_tile_n]);
+                    __builtin_amdgcn_s_setprio(0);
                 }(),
                 ...);
         }(std::make_index_sequence<total_combos>{});

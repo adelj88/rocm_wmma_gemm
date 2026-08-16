@@ -25,14 +25,14 @@
 #include <bench.hpp>
 #include <iomanip>
 #include <rocm_wmma_gemm/kernel_loader.hpp>
+#include <sstream>
+#include <string>
 
 inline rocm_wmma_gemm::loader& wmma_loader()
 {
     static rocm_wmma_gemm::loader instance;
     return instance;
 }
-#include <sstream>
-#include <string>
 
 template<m_layout a_layout, m_layout b_layout, m_layout c_layout>
 void run_benchmark(benchmark::State& state, size_t M, size_t N, size_t K, size_t batch_count)

@@ -25,13 +25,13 @@
 #include <common/hip_utils.hpp>
 #include <gtest/gtest.h>
 #include <rocm_wmma_gemm/kernel_loader.hpp>
+#include <test.hpp>
 
 inline rocm_wmma_gemm::loader& wmma_loader()
 {
     static rocm_wmma_gemm::loader instance;
     return instance;
 }
-#include <test.hpp>
 
 template<m_layout layout_A, m_layout layout_B, m_layout layout_C>
 struct LayoutWrapper

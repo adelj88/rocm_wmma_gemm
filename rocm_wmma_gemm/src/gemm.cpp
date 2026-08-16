@@ -15,11 +15,9 @@ template<m_layout layout_C, m_layout layout_A, m_layout layout_B, class T, class
 __host__ void
     gemm(T* C, U* A, U* B, size_t M, size_t N, size_t K, size_t batch_count, hipStream_t& stream)
 {
-    // type_group: 0 = f16/bf16 accumulator, 1 = f32 accumulator
-    constexpr size_t type_group = std::is_same_v<T, float> ? 1 : 0;
-
-    // Find the best config index for this problem size, type group, and layout
-    size_t config_idx = detail::find_best_config(M, N, K, type_group, layout_A, layout_B, layout_C);
+    // Find the best config index for this problem size and layout. The config header is
+    // scoped to this library's accumulator group.
+    size_t config_idx = detail::find_best_config(M, N, K, layout_A, layout_B, layout_C);
 
     // Get the params for grid/block calculation
     const auto& config      = detail::kernel_configs[config_idx];
@@ -191,11 +189,17 @@ __host__ void
         size_t,                                                                        \
         hipStream_t&);
 
-// Instantiate the types you want
+// Instantiate only this accumulator group's type pairs. The group macro is set per
+// library by CMake (see WMMA_ACC_GROUPS).
+#if defined(WMMA_ACC_GROUP_ACC16)
 INSTANTIATE_GEMM_FOR_TYPES(half, half)
-INSTANTIATE_GEMM_FOR_TYPES(float, half)
 INSTANTIATE_GEMM_FOR_TYPES(__hip_bfloat16, __hip_bfloat16)
+#elif defined(WMMA_ACC_GROUP_ACCF32)
+INSTANTIATE_GEMM_FOR_TYPES(float, half)
 INSTANTIATE_GEMM_FOR_TYPES(float, __hip_bfloat16)
+#else
+#error "No accumulator group defined; expected WMMA_ACC_GROUP_ACC16 or WMMA_ACC_GROUP_ACCF32"
+#endif
 
 } // namespace rocm_wmma_gemm
 
@@ -244,7 +248,10 @@ INSTANTIATE_GEMM_FOR_TYPES(float, __hip_bfloat16)
         }                                                                          \
     }
 
+#if defined(WMMA_ACC_GROUP_ACC16)
 DEFINE_C_DISPATCH(f16_f16, half, half)
-DEFINE_C_DISPATCH(f32_f16, float, half)
 DEFINE_C_DISPATCH(bf16_bf16, __hip_bfloat16, __hip_bfloat16)
+#elif defined(WMMA_ACC_GROUP_ACCF32)
+DEFINE_C_DISPATCH(f32_f16, float, half)
 DEFINE_C_DISPATCH(f32_bf16, float, __hip_bfloat16)
+#endif

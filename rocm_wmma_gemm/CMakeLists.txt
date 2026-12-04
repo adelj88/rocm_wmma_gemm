@@ -6,13 +6,16 @@ set(WMMA_GPU_TARGETS "gfx1100;gfx1151" CACHE STRING "Semicolon-separated list of
 # and is generated from its own config JSON:
 #   acc16  -> 16-bit accumulation (half/half, bf16/bf16), config suffix _f16
 #   accf32 -> float accumulation  (float/half, float/bf16), config suffix _f32
-# To add a group (e.g. int8/int4 inputs), extend ACC_GROUPS in config/generate_config.py,
+#   i8     -> int32 accumulation from int8 inputs (int8_t/uint8_t), config suffix _i8
+# To add a group (e.g. int4 inputs), extend ACC_GROUPS in config/generate_config.py,
 # add its config JSON, and append the group name + JSON suffix + compile macro here.
-set(WMMA_ACC_GROUPS "acc16;accf32")
+set(WMMA_ACC_GROUPS "acc16;accf32;i8")
 set(WMMA_ACC_GROUP_acc16_SUFFIX  "f16")
 set(WMMA_ACC_GROUP_accf32_SUFFIX "f32")
+set(WMMA_ACC_GROUP_i8_SUFFIX     "i8")
 set(WMMA_ACC_GROUP_acc16_MACRO   "WMMA_ACC_GROUP_ACC16")
 set(WMMA_ACC_GROUP_accf32_MACRO  "WMMA_ACC_GROUP_ACCF32")
+set(WMMA_ACC_GROUP_i8_MACRO      "WMMA_ACC_GROUP_I8")
 
 foreach(GPU_TARGET ${WMMA_GPU_TARGETS})
     foreach(ACC_GROUP ${WMMA_ACC_GROUPS})
@@ -90,7 +93,7 @@ foreach(GPU_TARGET ${WMMA_GPU_TARGETS})
             ${CMAKE_CURRENT_BINARY_DIR}/include_${GPU_TARGET}_${ACC_GROUP}
         )
 
-        target_link_libraries(${GROUP_LIB} PUBLIC ${HIP_LIBRARIES})
+        target_link_libraries(${GROUP_LIB} PUBLIC ${HIP_LIBRARIES} rmtile::rmtile)
 
         target_compile_definitions(${GROUP_LIB} PRIVATE ${GROUP_MACRO})
 
@@ -99,7 +102,11 @@ foreach(GPU_TARGET ${WMMA_GPU_TARGETS})
             -O3
             -ffast-math
             -mcumode
+            -Wall
+            -Wextra
         )
+
+        set_target_properties(${GROUP_LIB} PROPERTIES COMPILE_WARNING_AS_ERROR ON)
 
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             ${GEN_KERNEL}/kernel_sources.cmake)
@@ -124,11 +131,14 @@ target_include_directories(tuner PUBLIC
     ${HIP_INCLUDE_DIRS}
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_link_libraries(tuner PUBLIC ${HIP_LIBRARIES} hiprtc benchmark::benchmark)
+target_link_libraries(tuner PUBLIC ${HIP_LIBRARIES} benchmark::benchmark
+    rmtile::rmtile)
 target_link_directories(tuner PRIVATE ${ROCM_ROOT}/lib)
 target_compile_definitions(tuner PRIVATE
     PROJECT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    RMTILE_INCLUDE_DIR="${RMTILE_INCLUDE_DIR}"
     ROCM_INCLUDE_DIR="${ROCM_ROOT}"
+    SALBO_SRC_DIR="${salbo_SOURCE_DIR}/src"
 )
 
 configure_file(

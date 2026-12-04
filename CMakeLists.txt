@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.24)
 project(rocm_wmma_gemm LANGUAGES CXX)
 
 # Set C++ standard to C++20
@@ -33,9 +33,11 @@ find_package(rocBLAS REQUIRED)
 
 include(cmake/Dependencies.cmake)
 
+
 # Add subdirectories
 add_subdirectory(rocblas_wrapper)
 add_subdirectory(rocm_wmma_gemm)
 
 add_subdirectory(benchmark)
+enable_testing()
 add_subdirectory(test)

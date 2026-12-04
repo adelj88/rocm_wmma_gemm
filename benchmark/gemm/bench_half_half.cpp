@@ -39,9 +39,9 @@ void run_benchmark(benchmark::State& state, size_t M, size_t N, size_t K, size_t
 {
     // Allocate memory on host using std::vector
     matrix<half, a_layout> h_A(M, K);
-    matrix<half, b_layout> h_B(K, N);
-    matrix<half, c_layout> h_C(M, N);
-    matrix<half, c_layout> h_C_ref(M, N);
+    matrix<_Float16, b_layout> h_B(K, N);
+    matrix<_Float16, c_layout> h_C(M, N);
+    matrix<_Float16, c_layout> h_C_ref(M, N);
 
     // Initialize input matrices with random values
     init_matrix(h_A);
@@ -51,21 +51,21 @@ void run_benchmark(benchmark::State& state, size_t M, size_t N, size_t K, size_t
     HIP_CHECK(hipStreamCreate(&stream));
 
     // Allocate memory on device
-    half *d_A, *d_B, *d_C;
-    HIP_CHECK(hipMalloc(&d_A, h_A.size() * batch_count * sizeof(half)));
-    HIP_CHECK(hipMalloc(&d_B, h_B.size() * batch_count * sizeof(half)));
-    HIP_CHECK(hipMalloc(&d_C, h_C.size() * batch_count * sizeof(half)));
+    _Float16 *d_A, *d_B, *d_C;
+    HIP_CHECK(hipMalloc(&d_A, h_A.size() * batch_count * sizeof(_Float16)));
+    HIP_CHECK(hipMalloc(&d_B, h_B.size() * batch_count * sizeof(_Float16)));
+    HIP_CHECK(hipMalloc(&d_C, h_C.size() * batch_count * sizeof(_Float16)));
 
     // Copy data from host to device
     for(int i = 0; i < batch_count; ++i)
     {
         HIP_CHECK(hipMemcpy(d_A + i * h_A.size(),
                             h_A.data(),
-                            h_A.size() * sizeof(half),
+                            h_A.size() * sizeof(_Float16),
                             hipMemcpyHostToDevice));
         HIP_CHECK(hipMemcpy(d_B + i * h_B.size(),
                             h_B.data(),
-                            h_B.size() * sizeof(half),
+                            h_B.size() * sizeof(_Float16),
                             hipMemcpyHostToDevice));
     }
     HIP_CHECK(hipDeviceSynchronize());
@@ -111,7 +111,7 @@ void run_benchmark(benchmark::State& state, size_t M, size_t N, size_t K, size_t
     state.counters["min_time_ms"] = min_time;
     state.counters["max_time_ms"] = max_time;
 
-    state.SetBytesProcessed(state.iterations() * ((M * K) + (K * N) + (M * N)) * sizeof(half));
+    state.SetBytesProcessed(state.iterations() * ((M * K) + (K * N) + (M * N)) * sizeof(_Float16));
 
     // Free device memory and destroy stream
     HIP_CHECK(hipStreamDestroy(stream));

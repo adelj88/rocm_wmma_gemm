@@ -153,80 +153,15 @@ private:
         TestParams<OrderColRowRow, InputType>, TestParams<OrderRowRowRow, InputType>
 
 // Define all test combinations
-using TestTypes = ::testing::Types<LAYOUT_COMBINATIONS_FOR_TYPE(half),
+using TestTypes = ::testing::Types<LAYOUT_COMBINATIONS_FOR_TYPE(_Float16),
                                    LAYOUT_COMBINATIONS_FOR_TYPE(__hip_bfloat16)>;
 
 TYPED_TEST_SUITE(GEMMFloatAccumTest, TestTypes);
 
-TYPED_TEST(GEMMFloatAccumTest, Size128x128x128)
-{
-    this->VerifyGEMM(128, 128, 128);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size128x256x128)
-{
-    this->VerifyGEMM(128, 256, 128);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size128x128x256)
-{
-    this->VerifyGEMM(128, 128, 256);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size256x128x128)
-{
-    this->VerifyGEMM(256, 128, 128);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size256x256x256)
-{
-    this->VerifyGEMM(256, 256, 256);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size320x320x320)
-{
-    this->VerifyGEMM(320, 320, 320);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size384x384x384)
-{
-    this->VerifyGEMM(384, 384, 384);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size320x512x512)
-{
-    this->VerifyGEMM(320, 512, 512);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size512x320x320)
-{
-    this->VerifyGEMM(512, 320, 320);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size512x512x320)
-{
-    this->VerifyGEMM(512, 512, 320);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size512x320x512)
-{
-    this->VerifyGEMM(512, 320, 512);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size512x512x512)
-{
-    this->VerifyGEMM(512, 512, 512);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size1024x256x256)
-{
-    this->VerifyGEMM(1024, 256, 256);
-}
-
-TYPED_TEST(GEMMFloatAccumTest, Size256x1024x256)
-{
-    this->VerifyGEMM(256, 1024, 256);
-}
+#define WMMA_DEFINE_TEST(M, N, K) \
+    TYPED_TEST(GEMMFloatAccumTest, Size##M##x##N##x##K) { this->VerifyGEMM(M, N, K); }
+WMMA_TEST_SIZES(WMMA_DEFINE_TEST)
+#undef WMMA_DEFINE_TEST
 
 int main(int argc, char** argv)
 {

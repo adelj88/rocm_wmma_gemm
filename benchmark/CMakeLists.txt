@@ -35,6 +35,15 @@ target_include_directories(bench_half_half PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE
 target_link_libraries(bench_half_half PRIVATE rocm_wmma_gemm_loader benchmark::benchmark)
 
 # Create an executable target
+add_executable(bench_i32_i8 gemm/bench_i32_i8.cpp)
+
+# Include HIP include directories
+target_include_directories(bench_i32_i8 PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
+
+# Link HIP libraries
+target_link_libraries(bench_i32_i8 PRIVATE rocm_wmma_gemm_loader benchmark::benchmark)
+
+# Create an executable target
 add_executable(bench_rocblas rocblas/bench.cpp)
 
 # Include HIP include directories

@@ -25,7 +25,11 @@
 #ifndef ROCM_WMMA_GEMM_HPP
 #define ROCM_WMMA_GEMM_HPP
 
-#include "kernel/common.hpp"
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+
+#include "layout.hpp"
 
 namespace rocm_wmma_gemm
 {
@@ -219,11 +223,16 @@ DECLARE_GEMM_FOR_TYPES(__hip_bfloat16, __hip_bfloat16)
 #elif defined(WMMA_ACC_GROUP_ACCF32)
 DECLARE_GEMM_FOR_TYPES(float, half)
 DECLARE_GEMM_FOR_TYPES(float, __hip_bfloat16)
+#elif defined(WMMA_ACC_GROUP_I8)
+DECLARE_GEMM_FOR_TYPES(int, int8_t)
+DECLARE_GEMM_FOR_TYPES(int, uint8_t)
 #else
 DECLARE_GEMM_FOR_TYPES(half, half)
 DECLARE_GEMM_FOR_TYPES(float, half)
 DECLARE_GEMM_FOR_TYPES(__hip_bfloat16, __hip_bfloat16)
 DECLARE_GEMM_FOR_TYPES(float, __hip_bfloat16)
+DECLARE_GEMM_FOR_TYPES(int, int8_t)
+DECLARE_GEMM_FOR_TYPES(int, uint8_t)
 #endif
 
 } // namespace rocm_wmma_gemm

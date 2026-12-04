@@ -74,24 +74,24 @@ protected:
     void VerifyGEMM(size_t M, size_t N, size_t K)
     {
         // Allocate memory on host
-        matrix<half, LayoutT::a_layout> h_A(M, K);
-        matrix<half, LayoutT::b_layout> h_B(K, N);
-        matrix<half, LayoutT::c_layout> h_C(M, N);
-        matrix<half, LayoutT::c_layout> h_C_ref(M, N);
+        matrix<_Float16, LayoutT::a_layout> h_A(M, K);
+        matrix<_Float16, LayoutT::b_layout> h_B(K, N);
+        matrix<_Float16, LayoutT::c_layout> h_C(M, N);
+        matrix<_Float16, LayoutT::c_layout> h_C_ref(M, N);
 
         // Initialize input matrices with random values
         init_matrix(h_A);
         init_matrix(h_B);
 
         // Allocate memory on device
-        half *d_A, *d_B, *d_C;
-        HIP_CHECK(hipMalloc(&d_A, h_A.size() * sizeof(half)));
-        HIP_CHECK(hipMalloc(&d_B, h_B.size() * sizeof(half)));
-        HIP_CHECK(hipMalloc(&d_C, h_C.size() * sizeof(half)));
+        _Float16 *d_A, *d_B, *d_C;
+        HIP_CHECK(hipMalloc(&d_A, h_A.size() * sizeof(_Float16)));
+        HIP_CHECK(hipMalloc(&d_B, h_B.size() * sizeof(_Float16)));
+        HIP_CHECK(hipMalloc(&d_C, h_C.size() * sizeof(_Float16)));
 
         // Copy data from host to device
-        HIP_CHECK(hipMemcpy(d_A, h_A.data(), h_A.size() * sizeof(half), hipMemcpyHostToDevice));
-        HIP_CHECK(hipMemcpy(d_B, h_B.data(), h_B.size() * sizeof(half), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_A, h_A.data(), h_A.size() * sizeof(_Float16), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_B, h_B.data(), h_B.size() * sizeof(_Float16), hipMemcpyHostToDevice));
         HIP_CHECK(hipDeviceSynchronize());
 
         // Execute rocBLAS GEMM
@@ -106,7 +106,7 @@ protected:
         HIP_CHECK(hipDeviceSynchronize());
 
         // Copy the result back to host
-        HIP_CHECK(hipMemcpy(h_C.data(), d_C, h_C.size() * sizeof(half), hipMemcpyDeviceToHost));
+        HIP_CHECK(hipMemcpy(h_C.data(), d_C, h_C.size() * sizeof(_Float16), hipMemcpyDeviceToHost));
         HIP_CHECK(hipDeviceSynchronize());
 
         // Calculate reference result on CPU

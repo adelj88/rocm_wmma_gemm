@@ -10,7 +10,7 @@ Take note that the library isn't fully tuned, and has been only tuned for some s
 This repository aims to:
 - Provide a focused, high-performance GEMM kernel utilizing ROCm WMMA intrinsics.
 - Explore and implement support for various matrix data layouts (e.g., row-major, column-major, potentially tiled formats).
-- Support `FP16`, `BF16` and `float` accumulators
+- Support `FP16`, `BF16`, `float` accumulators, and `INT8` inputs with `int32` accumulation
 - Tune the GEMM kernel for different M, N, K sizes
 
 ## Overview
@@ -35,6 +35,29 @@ Testing on AMD RX 7900 GRE (gfx1100) and 8060S (gfx1151) reveals distinct perfor
 
 **Key Finding**: `rocm_wmma_gemm` remains competitive with rocBLAS across diverse matrix configurations, demonstrating that WMMA intrinsics can be effectively leveraged for high-performance GEMM implementations.
 
+
+### Dependencies (`rmtile` and `salbo`)
+
+- **Tile I/O:** The kernels get their data movement from [rmtile](https://github.com/adelj88/rmtile),
+  fetched at a pinned commit in `cmake/Dependencies.cmake` (override locally with
+  `-DFETCHCONTENT_SOURCE_DIR_RMTILE=/path/to/rmtile`).
+- **Kernel tuning:** `tune.py` uses [SALBO](https://github.com/adelj88/salbo) (SMAC + Laplace-EIC + SAEA),
+  also fetched at a pinned commit in `cmake/Dependencies.cmake` (override locally with
+  `-DFETCHCONTENT_SOURCE_DIR_SALBO=/path/to/salbo`). Requires Python with `numpy` and `scikit-learn`.
+
+rmtile handles the edges, so M, N and K can be any size: they need not be multiples of the tile or
+of the vector width.
+
+### Tests and benchmarks
+
+Correctness and speed are checked separately:
+- **Unit tests** (`test/`, run with `ctest`) compare every result with a CPU reference, for every
+  combination of A, B and C layouts, at sizes from 1x1x1 up to 1024 in a dimension, including sizes that are
+  no multiple of any tile or vector width. Integer accumulation (i8 to i32) must match exactly, float
+  accumulation within 1e-4 of the reference, and fp16 or bf16 output by cosine similarity.
+  `test_rocblas` checks the rocBLAS wrapper the benchmarks compare against.
+- **Benchmarks** (`benchmark/`) measure speed only. They rely on the unit tests for correctness.
+
 ## Building the Project
 
 ### Prerequisites
@@ -42,7 +65,8 @@ Testing on AMD RX 7900 GRE (gfx1100) and 8060S (gfx1151) reveals distinct perfor
 - CMake version 3.10 or higher
 - Python3
   - Python packages (can be installed with pip or conda)
-    - ``numpy`` (required for docs/report generation)
+    - ``numpy`` (required for tuning and docs/report generation)
+    - ``scikit-learn`` (required for tuning)
     - ``matplotlib`` (required for docs/report generation)
 - AMD RDNA3/RDNA3.5 GPU (required for WMMA support)
 
@@ -52,7 +76,7 @@ Testing on AMD RX 7900 GRE (gfx1100) and 8060S (gfx1151) reveals distinct perfor
    git clone https://github.com/adelj88/rocm_wmma_gemm.git
    cd rocm_wmma_gemm
    ```
-2. Place tuned config files in `rocm_wmma_gemm/config/` before building (see [Automatic Kernel Tuning](#automatic-kernel-tuning)). Config files are named `gemm_config_<arch>_f16.json` (for f16/bf16 types) and optionally `gemm_config_<arch>_f32.json` (for float accumulator types).
+2. Place tuned config files in `rocm_wmma_gemm/config/` before building (see [Automatic Kernel Tuning](#automatic-kernel-tuning)). Config files are named `gemm_config_<arch>_f16.json` (for f16/bf16 types), optionally `gemm_config_<arch>_f32.json` (for float accumulator types), and optionally `gemm_config_<arch>_i8.json` (for int8 inputs with int32 accumulation).
 
 3. Build:
    ```bash
@@ -66,13 +90,14 @@ Testing on AMD RX 7900 GRE (gfx1100) and 8060S (gfx1151) reveals distinct perfor
 
    make
    ```
-   Each target arch produces its own shared library (`librocm_wmma_gemm_<arch>.so`). Applications link against `rocm_wmma_gemm_loader` and the correct library is selected at runtime based on the active GPU.
+   Each target arch produces one shared library per type group (`librocm_wmma_gemm_<arch>_acc16.so`, `..._accf32.so`, and `..._i8.so`). Applications link against `rocm_wmma_gemm_loader` and the correct libraries are selected at runtime based on the active GPU; the `_i8` library is optional and only required for int8 calls.
 
 ### Usage
 ```bash
 # Assumes you're currently in /build directory
 
-# Unit tests
+# Unit tests: correctness against a CPU reference (every test executable)
+ctest
 ./test/test_float_accum
 ./test/test_same_prec
 
@@ -92,14 +117,19 @@ Testing on AMD RX 7900 GRE (gfx1100) and 8060S (gfx1151) reveals distinct perfor
 ```
 
 ### Automatic Kernel Tuning
-Finding the absolute best kernel configuration (like block sizes, warps, k-slices, swizzle, etc.) is tricky. GPU tuning is highly intertwined—changing one parameter often means you have to adjust another for it to stay fast. On top of that, running thousands of kernels to see what works best is slow.
+Finding the fastest kernel configuration (warps, warp tiles, k-slices, buffering, swizzle, load width) is tricky: parameters are tightly coupled and register spills create sharp failure cliffs across the space.
 
-To solve this, `tune.py` uses an **Estimation-of-Distribution search Algorithm**.
+`tune.py` uses [SALBO](https://github.com/adelj88/salbo) (**Batch SMAC + Laplace-EIC + Exact/SAEA**) paired with parallel AOT `amdclang++` compilation and a persistent Google Benchmark runner:
+
+- **Exact AOT codegen:** Candidates are compiled with `amdclang++ -x hip -c` (matching the production AOT LTO pipeline, avoiding `hipRTC` codegen drift) and cached on disk as `.hsaco` objects reused across matrix sizes.
+- **Surrogate-guided search + spill learning:** SALBO fits a Random Forest surrogate on log runtime and a Laplace-smoothed feasibility classifier (`EIC = EI * P_smooth(feasible)`) on register spills and failures, switching automatically between exact EIC and SAEA depending on space size.
+- **Phase-separated parallel compile + persistent runner:** Each batch is compiled in parallel across CPU cores before the persistent `./rocm_wmma_gemm/tuner --server` process runs Google Benchmark on an idle CPU (critical on APUs / unified-memory systems; `--async-compile` is available for discrete GPUs) (`--batch-size`, `--jobs`, `--min-time`, `--all-types`, `--seed-col-from-row`, `--resume`).
 
 #### **Config file naming**
 Tuned configs are stored per-arch per-type-group:
-- `gemm_config_<arch>_f16.json` — covers `f16_f16` and `bf16_bf16` (shared configs, same tile shapes)
-- `gemm_config_<arch>_f32.json` — covers `f32_f16` and `f32_bf16` (float accumulator, optional — falls back to f16 configs if absent)
+- `gemm_config_<arch>_f16.json`: covers `f16_f16` and `bf16_bf16` (shared configs, same tile shapes)
+- `gemm_config_<arch>_f32.json`: covers `f32_f16` and `f32_bf16` (float accumulator, optional: falls back to f16 configs if absent)
+- `gemm_config_<arch>_i8.json`: covers `i32_i8` and `i32_u8` (int8 inputs, int32 accumulator; signed/unsigned share configs)
 
 Place these files in `rocm_wmma_gemm/config/` before building.
 
@@ -115,6 +145,9 @@ python3 tune.py --gpu-arch gfx1151 --type f32_f16
 
 # Tune bf16_bf16 specifically
 python3 tune.py --gpu-arch gfx1151 --type bf16_bf16
+
+# Tune int8 configs, signed or unsigned inputs (output: gemm_config_gfx1151_i8.json)
+python3 tune.py --gpu-arch gfx1151 --type i32_i8
 
 # Test specific sizes
 python3 tune.py --sizes 1024,1024,1024 2048,2048,2048
@@ -180,19 +213,18 @@ To generate graphs, the following can be run:
 cd docs
 
 # Running standard benchmark sizes
-bash generate_report.sh --wmma-bin ../build/benchmark/bench_half_half --rocblas-bin ../build/benchmark/bench_rocblas --gpu "AMD Radeon 8060S" --os "Ubuntu 24.04.4 LTS" --rocm-version "7.14" --title "Benchmarks" --markdown-output gfx1151_results.md --plot-output gfx1151_results.png
+bash generate_report.sh --wmma-bin ../build/benchmark/bench_half_half --rocblas-bin ../build/benchmark/bench_rocblas --gpu "AMD Radeon 8060S" --os "Ubuntu 26.04.1 LTS" --rocm-version "10.2" --title "Benchmarks" --markdown-output gfx1151_results.md --plot-output gfx1151_results.png
 
 # Running specified benchmark sizes
-bash generate_report.sh --wmma-bin ../build/benchmark/bench_half_half --rocblas-bin ../build/benchmark/bench_rocblas --gpu "AMD Radeon 8060S" --os "Ubuntu 24.04.4 LTS" --rocm-version "7.14" --title "Benchmarks" --markdown-output gfx1151_results.md --plot-output gfx1151_results.png --shapes 4096,4096,1024:8192,8192,1024
+bash generate_report.sh --wmma-bin ../build/benchmark/bench_half_half --rocblas-bin ../build/benchmark/bench_rocblas --gpu "AMD Radeon 8060S" --os "Ubuntu 26.04.1 LTS" --rocm-version "10.2" --title "Benchmarks" --markdown-output gfx1151_results.md --plot-output gfx1151_results.png --shapes 4096,4096,1024:8192,8192,1024
 ```
 
 ## Future Plans
 1. Add batched unit tests.
-2. Tune and add config files for float accumulator types (`f32_f16`, `f32_bf16`).
-3. Add int4/int8 calls; after that test and tune for these new types.
-4. Explore Stream-K.
-5. RDNA4 support — the 32×8 fragment shape changes the lane→element mapping.
+2. Add int4 type support.
+3. Explore Stream-K.
+4. RDNA 4 support: `rmtile` already supports and verifies `gfx12` targets, `wmma_gfx12` lane maps, and RDNA 4's 8/16-bit transposing global loads (`global_load_tr`, D20). All that remains here is wiring in the `gfx12` WMMA intrinsics, enabling transposing loads where an operand is read across its unit-stride mode (column-major A or row-major B), and tuning `gfx12` configs.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.

@@ -37,6 +37,30 @@
 template<class T, m_layout L>
 void init_matrix(matrix<T, L>& input)
 {
+    if constexpr(std::is_integral<T>::value && !std::is_same<T, bool>::value)
+    {
+        // Small nonzero integers: keeps the i32 accumulator away from overflow while
+        // exercising real bit patterns (a float cast would truncate to zero).
+        constexpr int    values[]   = {1, 2, 3, 5, 7};
+        constexpr size_t num_values = sizeof(values) / sizeof(values[0]);
+
+        size_t idx = 0;
+        for(size_t m = 0; m < input.m(); ++m)
+        {
+            for(size_t n = 0; n < input.n(); ++n)
+            {
+                int v = values[idx % num_values];
+                if constexpr(std::is_signed<T>::value)
+                {
+                    v = (idx & 1) ? -v : v;
+                }
+                input(m, n) = static_cast<T>(v);
+                idx++;
+            }
+        }
+        return;
+    }
+
     constexpr float  values[]   = {0.1f, 0.125f, 0.15f, 0.175f, 0.2f};
     constexpr size_t num_values = sizeof(values) / sizeof(values[0]);
 

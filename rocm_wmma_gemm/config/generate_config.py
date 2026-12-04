@@ -10,8 +10,9 @@ from pathlib import Path
 # inputs accumulating into float) slot in as additional entries with their own config JSON,
 # leaving every existing group's generated files untouched.
 ACC_GROUPS = {
-    "acc16":  [("half", "half"), ("__hip_bfloat16", "__hip_bfloat16")],
-    "accf32": [("float", "half"), ("float", "__hip_bfloat16")],
+    "acc16":  [("_Float16", "_Float16"), ("__hip_bfloat16", "__hip_bfloat16")],
+    "accf32": [("float", "_Float16"), ("float", "__hip_bfloat16")],
+    "i8":     [("int", "int8_t"), ("int", "uint8_t")],
 }
 
 # Synthetic default config appended to every group's config set. Its index is used as the
@@ -20,8 +21,12 @@ DEFAULT_CONFIGS = [(4, 4, 4, 4, 1, 0, 8, 256)]
 
 
 def type_tag(cpp_type):
-    """Short tag used in generated symbol names: half->f16, __hip_bfloat16->bf16, float->f32."""
-    return cpp_type.replace('__hip_bfloat16', 'bf16').replace('half', 'f16').replace('float', 'f32')
+    """Short tag used in generated symbol names: _Float16->f16, __hip_bfloat16->bf16, float->f32,
+    int8_t->i8, uint8_t->u8, int->i32. Longest-first replacements: 'uint8_t' contains 'int8_t',
+    and both contain bare 'int'."""
+    return (cpp_type.replace('__hip_bfloat16', 'bf16').replace('_Float16', 'f16')
+            .replace('float', 'f32').replace('uint8_t', 'u8').replace('int8_t', 'i8')
+            .replace('int', 'i32'))
 
 
 def load_config(config_file):
@@ -308,8 +313,7 @@ def layout_str_of(layout):
 
 
 def generate_kernel_sources(config_file, output_dir, type_pairs):
-    """Generate one source file per (config, layout) holding this group's type pairs
-    (aligned and unaligned variants)."""
+    """Generate one source file per (config, layout) holding this group's type pairs."""
     confs, _ = load_config(config_file)
 
     output_path = Path(output_dir)
@@ -357,16 +361,10 @@ namespace rocm_wmma_gemm
             t_name = type_tag(t_type)
             u_name = type_tag(u_type)
 
-            code += f"""extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_aligned() {{
+            code += f"""extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}() {{
     return (void*)&kernel_gemm_impl<{t_type}, {u_type},
         m_layout::{layout_c}, m_layout::{layout_a}, m_layout::{layout_b},
-        {wm}, {wn}, {wtm}, {wtn}, {k_slices}, {single_buffer}, {swizzle_val}, {bits}, 1>::run;
-}}
-
-extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned() {{
-    return (void*)&kernel_gemm_impl<{t_type}, {u_type},
-        m_layout::{layout_c}, m_layout::{layout_a}, m_layout::{layout_b},
-        {wm}, {wn}, {wtm}, {wtn}, {k_slices}, {single_buffer}, {swizzle_val}, {bits}, 0>::run;
+        {wm}, {wn}, {wtm}, {wtn}, {k_slices}, {single_buffer}, {swizzle_val}, {bits}>::run;
 }}
 
 """
@@ -399,7 +397,7 @@ extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned() {{
 
 def generate_kernel_lookup(config_file, output_dir, type_pairs):
     """Generate the kernel lookup implementation with a static
-    [config][type][layout][alignment] table scoped to this accumulator group."""
+    [config][type][layout] table scoped to this accumulator group."""
     _, unique_configs = load_config(config_file)
     num_configs = len(unique_configs)
 
@@ -455,18 +453,16 @@ namespace rocm_wmma_gemm
     # Forward declare all getters
     for (config_tuple, layout_tuple), sig in config_layout_to_sig.items():
         for t_name, u_name in type_tags:
-            code += f'extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_aligned();\n'
-            code += f'extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned();\n'
+            code += f'extern "C" void* get_kernel_inst_{sig}_{t_name}_{u_name}();\n'
 
     type_idx_comment = ", ".join(f"{i}={t}-{u}" for i, (t, u) in enumerate(type_tags))
 
     code += f"""
-// Static kernel lookup table: [config_idx][type_idx][layout_idx][alignment_idx]
+// Static kernel lookup table: [config_idx][type_idx][layout_idx]
 // config_idx: 0 to {num_configs-1}
 // type_idx: {type_idx_comment}
 // layout_idx: 0=rrr, 1=rrc, 2=rcr, 3=rcc, 4=crr, 5=crc, 6=ccr, 7=ccc
-// alignment_idx: 0=unaligned, 1=aligned
-static void* kernel_table[{num_configs}][{num_types}][8][2] = {{
+static void* kernel_table[{num_configs}][{num_types}][8] = {{
 """
 
     for config_idx, config_tuple in enumerate(unique_configs):
@@ -480,14 +476,11 @@ static void* kernel_table[{num_configs}][{num_types}][8][2] = {{
                 layout_tuple = (layout_a, layout_b, layout_c)
                 key = (config_tuple, layout_tuple)
 
-                code += "{"
                 if key in config_layout_to_sig:
                     sig = config_layout_to_sig[key]
-                    code += f"get_kernel_inst_{sig}_{t_name}_{u_name}_unaligned(), "
-                    code += f"get_kernel_inst_{sig}_{t_name}_{u_name}_aligned()"
+                    code += f"get_kernel_inst_{sig}_{t_name}_{u_name}()"
                 else:
-                    code += "nullptr, nullptr"
-                code += "}"
+                    code += "nullptr"
 
                 if layout_idx < 7:
                     code += ", "
@@ -504,9 +497,9 @@ static void* kernel_table[{num_configs}][{num_types}][8][2] = {{
 
     code += """};
 
-void* lookup_kernel(size_t config_idx, size_t type_idx, size_t layout_idx, size_t alignment_idx)
+void* lookup_kernel(size_t config_idx, size_t type_idx, size_t layout_idx)
 {
-    return kernel_table[config_idx][type_idx][layout_idx][alignment_idx];
+    return kernel_table[config_idx][type_idx][layout_idx];
 }
 
 } // namespace rocm_wmma_gemm

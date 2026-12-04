@@ -52,3 +52,21 @@ if(NOT TARGET benchmark::benchmark)
 else()
     find_package(benchmark CONFIG REQUIRED)
 endif()
+
+# rmtile, pinned to a commit. To build against a local checkout instead, pass
+# -DFETCHCONTENT_SOURCE_DIR_RMTILE=/path/to/rmtile.
+FetchContent_Declare(
+    rmtile
+    GIT_REPOSITORY https://github.com/adelj88/rmtile.git
+    GIT_TAG        809095f97f0c5b5d3894be124fea8cdea85abdf9
+)
+FetchContent_MakeAvailable(rmtile)
+
+# salbo, pinned to a commit. To build against a local checkout instead, pass
+# -DFETCHCONTENT_SOURCE_DIR_SALBO=/path/to/salbo.
+FetchContent_Declare(
+    salbo
+    GIT_REPOSITORY https://github.com/adelj88/salbo.git
+    GIT_TAG        f95de0953eaa9bfcdc3186dd244e32db892a3a2c
+)
+FetchContent_MakeAvailable(salbo)

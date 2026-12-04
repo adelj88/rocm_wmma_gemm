@@ -43,8 +43,6 @@ __host__ void
                                                                 M,
                                                                 N,
                                                                 K,
-                                                                block_m,
-                                                                block_n,
                                                                 grid_dim,
                                                                 block_dim,
                                                                 stream);
@@ -197,8 +195,11 @@ INSTANTIATE_GEMM_FOR_TYPES(__hip_bfloat16, __hip_bfloat16)
 #elif defined(WMMA_ACC_GROUP_ACCF32)
 INSTANTIATE_GEMM_FOR_TYPES(float, half)
 INSTANTIATE_GEMM_FOR_TYPES(float, __hip_bfloat16)
+#elif defined(WMMA_ACC_GROUP_I8)
+INSTANTIATE_GEMM_FOR_TYPES(int, int8_t)
+INSTANTIATE_GEMM_FOR_TYPES(int, uint8_t)
 #else
-#error "No accumulator group defined; expected WMMA_ACC_GROUP_ACC16 or WMMA_ACC_GROUP_ACCF32"
+#error "No accumulator group defined; expected WMMA_ACC_GROUP_ACC16, WMMA_ACC_GROUP_ACCF32 or WMMA_ACC_GROUP_I8"
 #endif
 
 } // namespace rocm_wmma_gemm
@@ -254,4 +255,7 @@ DEFINE_C_DISPATCH(bf16_bf16, __hip_bfloat16, __hip_bfloat16)
 #elif defined(WMMA_ACC_GROUP_ACCF32)
 DEFINE_C_DISPATCH(f32_f16, float, half)
 DEFINE_C_DISPATCH(f32_bf16, float, __hip_bfloat16)
+#elif defined(WMMA_ACC_GROUP_I8)
+DEFINE_C_DISPATCH(i32_i8, int, int8_t)
+DEFINE_C_DISPATCH(i32_u8, int, uint8_t)
 #endif

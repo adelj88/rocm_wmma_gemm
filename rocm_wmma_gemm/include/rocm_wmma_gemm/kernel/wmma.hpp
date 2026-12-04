@@ -25,63 +25,67 @@
 #ifndef ROCM_WMMA_GEMM_WMMA_HPP
 #define ROCM_WMMA_GEMM_WMMA_HPP
 
+#include <rmtile/rmtile.hpp>
+
 namespace rocm_wmma_gemm
 {
 
+/// This generation's matrix-instruction lanes. A port to RDNA 4 changes this line.
+using wmma_lanes = rmtile::wmma_gfx11;
+
+/// Where a lane's operand and results sit, as maps a copy understands.
+template<int K_MODE>
+using wmma_operand = rmtile::operand<wmma_lanes, K_MODE>;
+
+template<class T>
+using wmma_accumulator = rmtile::accumulator<wmma_lanes, T>;
+
 /**
- * @brief Issues a hardware WMMA (Wave Matrix Multiply-Accumulate) instruction.
+ * @brief Issues one 16x16x16 WMMA: `c = a * b + c`.
  *
- * Computes: frag3 = frag1 * frag2 + frag3
- *
- * @tparam T1 Data type of the input matrices (A and B).
- * @tparam T2 Data type of the accumulator matrix (C).
- * @tparam TILE Dimension of the WMMA tile.
- *
- * @param frag1 The A matrix fragment.
- * @param frag2 The B matrix fragment.
- * @param frag3 The C matrix (accumulator) fragment, which is updated in place.
+ * The element types select the instruction. The 8-bit forms take their operand as four 32-bit
+ * words; the register tile keeps it as sixteen bytes, and only the call reinterprets it.
  */
-template<class T1, class T2, int TILE>
-__device__ __forceinline__ auto
-    wmma(fragment<T1, TILE>& frag1, fragment<T1, TILE>& frag2, fragment<T2, TILE>& frag3) ->
-    typename std::enable_if<(std::is_same<T1, half>::value && std::is_same<T2, half>::value),
-                            void>::type
+template<class A, class B, class C>
+__device__ __forceinline__ void wmma(const A& a, const B& b, C& c)
 {
-    frag3.get()
-        = __builtin_amdgcn_wmma_f16_16x16x16_f16_w32(frag1.get(), frag2.get(), frag3.get(), false);
-}
+    using in  = typename A::element_type;
+    using out = typename C::element_type;
 
-template<class T1, class T2, int TILE>
-__device__ __forceinline__ auto
-    wmma(fragment<T1, TILE>& frag1, fragment<T1, TILE>& frag2, fragment<T2, TILE>& frag3) ->
-    typename std::enable_if<(std::is_same<T1, __hip_bfloat16>::value
-                             && std::is_same<T2, __hip_bfloat16>::value),
-                            void>::type
-{
-    frag3.get() = __builtin_amdgcn_wmma_bf16_16x16x16_bf16_w32(frag1.get(),
-                                                               frag2.get(),
-                                                               frag3.get(),
-                                                               false);
-}
-
-template<class T1, class T2, int TILE>
-__device__ __forceinline__ auto
-    wmma(fragment<T1, TILE>& frag1, fragment<T1, TILE>& frag2, fragment<T2, TILE>& frag3) ->
-    typename std::enable_if<(std::is_same<T1, half>::value && std::is_same<T2, float>::value),
-                            void>::type
-{
-    frag3.get() = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(frag1.get(), frag2.get(), frag3.get());
-}
-
-template<class T1, class T2, int TILE>
-__device__ __forceinline__ auto
-    wmma(fragment<T1, TILE>& frag1, fragment<T1, TILE>& frag2, fragment<T2, TILE>& frag3) ->
-    typename std::enable_if<(std::is_same<T1, __hip_bfloat16>::value
-                             && std::is_same<T2, float>::value),
-                            void>::type
-{
-    frag3.get()
-        = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(frag1.get(), frag2.get(), frag3.get());
+    if constexpr(__is_same(in, _Float16) && __is_same(out, _Float16))
+    {
+        c.get() = __builtin_amdgcn_wmma_f16_16x16x16_f16_w32(a.get(), b.get(), c.get(), false);
+    }
+    else if constexpr(__is_same(in, __hip_bfloat16) && __is_same(out, __hip_bfloat16))
+    {
+        c.get() = __builtin_amdgcn_wmma_bf16_16x16x16_bf16_w32(a.get(), b.get(), c.get(), false);
+    }
+    else if constexpr(__is_same(in, _Float16) && __is_same(out, float))
+    {
+        c.get() = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a.get(), b.get(), c.get());
+    }
+    else if constexpr(__is_same(in, __hip_bfloat16) && __is_same(out, float))
+    {
+        c.get() = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a.get(), b.get(), c.get());
+    }
+    else if constexpr((__is_same(in, signed char) || __is_same(in, unsigned char))
+                      && __is_same(out, int))
+    {
+        // The char spellings are deliberate: hipRTC's `#define std __hip_internal` shim leaves
+        // int8_t/uint8_t unqualified at global scope.
+        using words              = int __attribute__((ext_vector_type(4)));
+        constexpr bool is_signed = __is_same(in, signed char);
+        c.get()                  = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(is_signed,
+                                                             __builtin_bit_cast(words, a.get()),
+                                                             is_signed,
+                                                             __builtin_bit_cast(words, b.get()),
+                                                             c.get(),
+                                                             false);
+    }
+    else
+    {
+        static_assert(__is_same(in, void), "no WMMA instruction for this pair of element types");
+    }
 }
 
 } // namespace rocm_wmma_gemm

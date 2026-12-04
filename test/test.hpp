@@ -25,6 +25,21 @@
 #include <common/matrix.hpp>
 
 /**
+ * @brief Canonical GEMM problem sizes (M, N, K), shared by every accumulator-group test.
+ *
+ * Expanded by each suite through its own `TYPED_TEST` macro so all three tests exercise one list
+ * and cannot drift. The last line has sizes that are no multiple of any tile or vector: ragged
+ * edges in every mode, matrices smaller than a tile, and K below one K step.
+ */
+// clang-format off
+#define WMMA_TEST_SIZES(_)                                                                         \
+    _(128, 128, 128) _(128, 256, 128) _(128, 128, 256) _(256, 128, 128) _(256, 256, 256)           \
+    _(320, 320, 320) _(384, 384, 384) _(320, 512, 512) _(512, 320, 320) _(512, 512, 320)           \
+    _(512, 320, 512) _(512, 512, 512) _(1024, 256, 256) _(256, 1024, 256)                          \
+    _(1, 1, 1) _(17, 33, 65) _(127, 129, 31) _(333, 197, 77) _(64, 64, 8) _(513, 255, 129)
+// clang-format on
+
+/**
  * @brief Initialize matrix with random values
  * @tparam T Matrix element type
  * @tparam L Matrix layout
@@ -45,6 +60,21 @@ void init_matrix(matrix<T, L>& input)
             {
                 input(m, n) = __float2bfloat16(dis(gen));
             }
+            else if constexpr(std::is_integral<T>::value)
+            {
+                // Small magnitudes: exact reference math and no i32 accumulator overflow.
+                static_assert(sizeof(T) == 1, "integer init supports the int8 WMMA inputs");
+                if constexpr(std::is_signed<T>::value)
+                {
+                    std::uniform_int_distribution<int> idis(-4, 4);
+                    input(m, n) = static_cast<T>(idis(gen));
+                }
+                else
+                {
+                    std::uniform_int_distribution<int> idis(0, 8);
+                    input(m, n) = static_cast<T>(idis(gen));
+                }
+            }
             else
             {
                 input(m, n) = static_cast<T>(dis(gen));
@@ -54,10 +84,33 @@ void init_matrix(matrix<T, L>& input)
 }
 
 /**
+ * @brief CPU reference implementation for the integer (i8 -> i32) WMMA path.
+ */
+template<m_layout L1, m_layout L2, m_layout L3, class U>
+void hgemm_cpu(matrix<int, L1>& C, const matrix<U, L2>& A, const matrix<U, L3>& B)
+{
+    static_assert(std::is_integral<U>::value && sizeof(U) == 1, "i8 -> i32 reference");
+    for(size_t i = 0; i < C.m(); ++i)
+    {
+        for(size_t j = 0; j < C.n(); ++j)
+        {
+            int acc = 0;
+            for(size_t k = 0; k < A.n(); ++k)
+            {
+                acc += static_cast<int>(A(i, k)) * static_cast<int>(B(k, j));
+            }
+            C(i, j) = acc;
+        }
+    }
+}
+
+/**
  * @brief CPU reference implementation
  */
 template<m_layout L1, m_layout L2, m_layout L3>
-void hgemm_cpu(matrix<half, L1>& C, const matrix<half, L2>& A, const matrix<half, L3>& B)
+void hgemm_cpu(matrix<_Float16, L1>&       C,
+               const matrix<_Float16, L2>& A,
+               const matrix<_Float16, L3>& B)
 {
     for(size_t i = 0; i < C.m(); ++i)
     {
@@ -68,7 +121,7 @@ void hgemm_cpu(matrix<half, L1>& C, const matrix<half, L2>& A, const matrix<half
             {
                 acc += static_cast<float>(A(i, k)) * static_cast<float>(B(k, j));
             }
-            C(i, j) = static_cast<half>(acc);
+            C(i, j) = static_cast<_Float16>(acc);
         }
     }
 }
@@ -93,7 +146,7 @@ void hgemm_cpu(matrix<__hip_bfloat16, L1>&       C,
 }
 
 template<m_layout L1, m_layout L2, m_layout L3>
-void hgemm_cpu(matrix<float, L1>& C, const matrix<half, L2>& A, const matrix<half, L3>& B)
+void hgemm_cpu(matrix<float, L1>& C, const matrix<_Float16, L2>& A, const matrix<_Float16, L3>& B)
 {
     for(size_t i = 0; i < C.m(); ++i)
     {
@@ -194,11 +247,25 @@ float calculate_cosine_similarity(const matrix<T, L>& gpu_result, const matrix<T
 }
 
 /**
- * @brief Verify results using cosine similarity
+ * @brief Verify results using cosine similarity (exact equality for integer accumulators)
  */
 template<class T, m_layout L>
 void verify_results(const matrix<T, L>& gpu_result, const matrix<T, L>& cpu_result)
 {
+    if constexpr(std::is_same<T, int>::value)
+    {
+        // Integer accumulation is bit-exact; any mismatch is a real bug.
+        for(size_t i = 0; i < gpu_result.m(); ++i)
+        {
+            for(size_t j = 0; j < gpu_result.n(); ++j)
+            {
+                ASSERT_EQ(gpu_result(i, j), cpu_result(i, j))
+                    << "Mismatch at (" << i << ", " << j << ")";
+            }
+        }
+        return;
+    }
+
     float cosine_similarity = calculate_cosine_similarity(gpu_result, cpu_result);
     float similarity_threshold;
     if constexpr(std::is_same<T, __hip_bfloat16>::value)

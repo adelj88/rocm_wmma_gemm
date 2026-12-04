@@ -56,3 +56,8 @@ CMakeUserPresets.json
 
 # VS Code #
 .vscode
+
+### Python ###
+__pycache__/
+*.py[cod]
+.pytest_cache/

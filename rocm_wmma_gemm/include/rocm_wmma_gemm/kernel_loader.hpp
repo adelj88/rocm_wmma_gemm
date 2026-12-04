@@ -26,8 +26,10 @@
 #define ROCM_WMMA_GEMM_KERNEL_LOADER_HPP
 
 #include <dlfcn.h>
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
-#include <rocm_wmma_gemm/kernel/common.hpp>
+#include <rocm_wmma_gemm/layout.hpp>
 #include <stdexcept>
 #include <string>
 
@@ -38,8 +40,9 @@ namespace rocm_wmma_gemm
  * @brief Runtime arch-library loader.
  *
  * Detects the current GPU architecture, opens the matching per-arch, per-accumulator-group
- * shared libraries (librocm_wmma_gemm_<arch>_acc16.so for 16-bit accumulation and
- * librocm_wmma_gemm_<arch>_accf32.so for float accumulation), and exposes a gemm() call
+ * shared libraries (librocm_wmma_gemm_<arch>_acc16.so for 16-bit accumulation,
+ * librocm_wmma_gemm_<arch>_accf32.so for float accumulation, and optionally
+ * librocm_wmma_gemm_<arch>_i8.so for int8 inputs with i32 accumulation), and exposes a gemm() call
  * that dispatches through each library's C ABI entry points. This allows a single
  * application binary to support multiple GPU architectures without recompiling, simply by
  * having the appropriate arch libraries present at runtime.
@@ -56,14 +59,18 @@ class loader
 
     void*       handle_acc16_  = nullptr;
     void*       handle_accf32_ = nullptr;
+    void*       handle_i8_     = nullptr;
     dispatch_fn fn_f16_f16_    = nullptr;
     dispatch_fn fn_f32_f16_    = nullptr;
     dispatch_fn fn_bf16_bf16_  = nullptr;
     dispatch_fn fn_f32_bf16_   = nullptr;
+    dispatch_fn fn_i32_i8_     = nullptr;
+    dispatch_fn fn_i32_u8_     = nullptr;
 
     // Open a per-arch group library, preferring the build-time directory injected by CMake
-    // and falling back to the system linker search path.
-    static void* open_lib(const std::string& arch, const char* group)
+    // and falling back to the system linker search path. Returns nullptr on failure when
+    // optional is set (used for groups whose absence must not break construction).
+    static void* open_lib(const std::string& arch, const char* group, bool optional = false)
     {
         const std::string libname = "librocm_wmma_gemm_" + arch + "_" + group + ".so";
 
@@ -77,7 +84,7 @@ class loader
             handle = dlopen(libname.c_str(), RTLD_NOW | RTLD_LOCAL);
         }
 
-        if(!handle)
+        if(!handle && !optional)
         {
             throw std::runtime_error("rocm_wmma_gemm::loader: could not open " + libname + ": "
                                      + dlerror());
@@ -121,6 +128,15 @@ public:
         fn_bf16_bf16_ = resolve(handle_acc16_, "rocm_wmma_gemm_bf16_bf16");
         fn_f32_f16_   = resolve(handle_accf32_, "rocm_wmma_gemm_f32_f16");
         fn_f32_bf16_  = resolve(handle_accf32_, "rocm_wmma_gemm_f32_bf16");
+
+        // The integer group is optional: a missing library must not break fp-only users.
+        // Absence surfaces as an error only when an int8 gemm is actually dispatched.
+        handle_i8_ = open_lib(arch, "i8", /*optional=*/true);
+        if(handle_i8_)
+        {
+            fn_i32_i8_ = resolve(handle_i8_, "rocm_wmma_gemm_i32_i8");
+            fn_i32_u8_ = resolve(handle_i8_, "rocm_wmma_gemm_i32_u8");
+        }
     }
 
     ~loader()
@@ -132,6 +148,10 @@ public:
         if(handle_accf32_)
         {
             dlclose(handle_accf32_);
+        }
+        if(handle_i8_)
+        {
+            dlclose(handle_i8_);
         }
     }
 
@@ -154,6 +174,11 @@ public:
         T* C, U* A, U* B, size_t M, size_t N, size_t K, size_t batch_count, hipStream_t& stream)
     {
         dispatch_fn fn = select_fn<T, U>();
+        if(!fn)
+        {
+            throw std::runtime_error(
+                "rocm_wmma_gemm::loader: requested type pair has no loaded library");
+        }
         fn(C,
            A,
            B,
@@ -171,11 +196,13 @@ private:
     template<class T, class U>
     dispatch_fn select_fn() const
     {
-        if constexpr(std::is_same_v<T, half> && std::is_same_v<U, half>)
+        if constexpr((std::is_same_v<T, half> && std::is_same_v<U, half>)
+                     || (std::is_same_v<T, _Float16> && std::is_same_v<U, _Float16>))
         {
             return fn_f16_f16_;
         }
-        else if constexpr(std::is_same_v<T, float> && std::is_same_v<U, half>)
+        else if constexpr((std::is_same_v<T, float> && std::is_same_v<U, half>)
+                          || (std::is_same_v<T, float> && std::is_same_v<U, _Float16>))
         {
             return fn_f32_f16_;
         }
@@ -186,6 +213,14 @@ private:
         else if constexpr(std::is_same_v<T, float> && std::is_same_v<U, __hip_bfloat16>)
         {
             return fn_f32_bf16_;
+        }
+        else if constexpr(std::is_same_v<T, int> && std::is_same_v<U, int8_t>)
+        {
+            return fn_i32_i8_;
+        }
+        else if constexpr(std::is_same_v<T, int> && std::is_same_v<U, uint8_t>)
+        {
+            return fn_i32_u8_;
         }
         else
         {

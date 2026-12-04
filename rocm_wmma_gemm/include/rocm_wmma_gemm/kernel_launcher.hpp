@@ -43,8 +43,9 @@ namespace rocm_wmma_gemm
  * @tparam layout_B The memory layout of the input matrix B.
  */
 template<class T, class U, m_layout layout_C, m_layout layout_A, m_layout layout_B>
-struct kernel_launcher
+class kernel_launcher
 {
+public:
     using kernel_func_ptr = void (*)(T*, const U*, const U*, int, int, int);
 
     /**
@@ -68,16 +69,16 @@ struct kernel_launcher
                        size_t       M,
                        size_t       N,
                        size_t       K,
-                       int          block_m,
-                       int          block_n,
                        dim3         grid_dim,
                        dim3         block_dim,
                        hipStream_t& stream)
     {
         // Compute the group-local type index (0-1), keyed on the input type U.
-        // Each accumulator group's lookup table has two type slots: U=half -> 0,
-        // U=__hip_bfloat16 -> 1 (see generated kernel_lookup.cpp).
-        constexpr size_t type_idx = std::is_same_v<U, __hip_bfloat16> ? 1 : 0;
+        // Each accumulator group's lookup table has two type slots: the group's first
+        // type -> 0, second type -> 1 (half/bf16 for fp groups, int8_t/uint8_t for i8;
+        // see generated kernel_lookup.cpp).
+        constexpr size_t type_idx
+            = (std::is_same_v<U, __hip_bfloat16> || std::is_same_v<U, uint8_t>) ? 1 : 0;
 
         // Compute layout index (0-7) based on (A,B,C) order to match lookup table
         constexpr size_t layout_idx
@@ -107,10 +108,8 @@ struct kernel_launcher
                   ? 7
                   : 0;
 
-        const size_t alignment_idx = (M % block_m == 0 && N % block_n == 0) ? 1 : 0;
-
         // Lookup kernel function pointer from static table
-        void* kernel_ptr = lookup_kernel(config_idx, type_idx, layout_idx, alignment_idx);
+        void* kernel_ptr = lookup_kernel(config_idx, type_idx, layout_idx);
 
         // Check for null pointer (kernel not available for this config/layout combination)
         if(kernel_ptr == nullptr)

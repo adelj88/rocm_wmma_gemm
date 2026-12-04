@@ -13,13 +13,13 @@
             },
             "config": {
                 "warps_m": 1,
-                "warps_n": 2,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 2,
+                "warps_n": 8,
+                "warp_tile_m": 7,
+                "warp_tile_n": 2,
+                "k_slices": 4,
                 "single_buffer": 1,
                 "swizzle": 8,
-                "bits": 256
+                "bits": 128
             }
         },
         {
@@ -37,9 +37,9 @@
                 "warps_m": 8,
                 "warps_n": 1,
                 "warp_tile_m": 2,
-                "warp_tile_n": 8,
-                "k_slices": 2,
-                "single_buffer": 0,
+                "warp_tile_n": 7,
+                "k_slices": 4,
+                "single_buffer": 1,
                 "swizzle": 8,
                 "bits": 128
             }
@@ -56,14 +56,14 @@
                 "C": "row_major"
             },
             "config": {
-                "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 2,
-                "warp_tile_n": 8,
+                "warps_m": 2,
+                "warps_n": 4,
+                "warp_tile_m": 7,
+                "warp_tile_n": 2,
                 "k_slices": 4,
                 "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 256
+                "swizzle": 8,
+                "bits": 128
             }
         },
         {
@@ -76,82 +76,16 @@
                 "A": "row_major",
                 "B": "col_major",
                 "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 1,
-                "warp_tile_m": 1,
-                "warp_tile_n": 3,
-                "k_slices": 4,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 1024,
-                "N": 1024,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 1,
-                "warp_tile_m": 2,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 1024,
-                "N": 1024,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 1,
-                "warp_tile_m": 2,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 1024,
-                "N": 1024,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "row_major"
             },
             "config": {
                 "warps_m": 8,
                 "warps_n": 1,
                 "warp_tile_m": 2,
-                "warp_tile_n": 4,
-                "k_slices": 1,
+                "warp_tile_n": 7,
+                "k_slices": 4,
                 "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 128
+                "swizzle": 8,
+                "bits": 256
             }
         },
         {
@@ -162,28 +96,6 @@
             },
             "layout": {
                 "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 2,
-                "warp_tile_n": 8,
-                "k_slices": 2,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 2048,
-                "K": 2048
-            },
-            "layout": {
-                "A": "row_major",
                 "B": "row_major",
                 "C": "row_major"
             },
@@ -191,165 +103,253 @@
                 "warps_m": 1,
                 "warps_n": 2,
                 "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 2048,
-                "K": 2048
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 4,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 2048,
-                "K": 2048
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 4,
-                "warp_tile_n": 1,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 2048,
-                "K": 2048
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 2,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 4,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 2048,
-                "K": 2048
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 2048,
-                "K": 2048
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 2,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 2048,
-                "K": 2048
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 1,
-                "warp_tile_m": 2,
-                "warp_tile_n": 4,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 2048,
-                "K": 2048
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 3,
                 "warp_tile_n": 2,
                 "k_slices": 2,
                 "single_buffer": 1,
                 "swizzle": 4,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 1024,
+                "N": 1024,
+                "K": 1024
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "row_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 2,
+                "warp_tile_m": 4,
+                "warp_tile_n": 2,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 1024,
+                "N": 1024,
+                "K": 1024
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "col_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 4,
+                "warps_n": 1,
+                "warp_tile_m": 2,
+                "warp_tile_n": 7,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 1024,
+                "N": 1024,
+                "K": 1024
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "col_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 4,
+                "warps_n": 1,
+                "warp_tile_m": 2,
+                "warp_tile_n": 7,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 2048,
+                "N": 2048,
+                "K": 2048
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "row_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 8,
+                "warp_tile_m": 7,
+                "warp_tile_n": 2,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 2048,
+                "N": 2048,
+                "K": 2048
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "row_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 8,
+                "warp_tile_m": 7,
+                "warp_tile_n": 2,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 2048,
+                "N": 2048,
+                "K": 2048
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "col_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 2,
+                "warp_tile_m": 5,
+                "warp_tile_n": 2,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 4,
                 "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 2048,
+                "N": 2048,
+                "K": 2048
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "col_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 2,
+                "warp_tile_m": 5,
+                "warp_tile_n": 2,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 2048,
+                "N": 2048,
+                "K": 2048
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "row_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 2,
+                "warp_tile_m": 3,
+                "warp_tile_n": 5,
+                "k_slices": 1,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 2048,
+                "N": 2048,
+                "K": 2048
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "row_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 2,
+                "warp_tile_m": 3,
+                "warp_tile_n": 5,
+                "k_slices": 1,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 2048,
+                "N": 2048,
+                "K": 2048
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "col_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 4,
+                "warps_n": 1,
+                "warp_tile_m": 2,
+                "warp_tile_n": 7,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 2048,
+                "N": 2048,
+                "K": 2048
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "col_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 4,
+                "warps_n": 1,
+                "warp_tile_m": 2,
+                "warp_tile_n": 7,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 128
             }
         },
         {
@@ -364,10 +364,10 @@
                 "C": "row_major"
             },
             "config": {
-                "warps_m": 2,
+                "warps_m": 1,
                 "warps_n": 8,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
+                "warp_tile_m": 6,
+                "warp_tile_n": 2,
                 "k_slices": 2,
                 "single_buffer": 1,
                 "swizzle": 8,
@@ -390,72 +390,6 @@
                 "warps_n": 8,
                 "warp_tile_m": 6,
                 "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 6,
-                "warp_tile_n": 2,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 2,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 4,
-                "warp_tile_m": 4,
-                "warp_tile_n": 2,
                 "k_slices": 2,
                 "single_buffer": 1,
                 "swizzle": 8,
@@ -469,37 +403,15 @@
                 "K": 4096
             },
             "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "col_major",
+                "A": "row_major",
                 "B": "col_major",
                 "C": "row_major"
             },
             "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
+                "warps_m": 2,
+                "warps_n": 2,
+                "warp_tile_m": 3,
+                "warp_tile_n": 4,
                 "k_slices": 4,
                 "single_buffer": 1,
                 "swizzle": 8,
@@ -513,492 +425,8 @@
                 "K": 4096
             },
             "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 1,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 8192
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 8192
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 8192
-            },
-            "layout": {
                 "A": "row_major",
                 "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 2,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 8192
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 8,
-                "warps_n": 2,
-                "warp_tile_m": 2,
-                "warp_tile_n": 6,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 8192
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 8192
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 8192
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 8192
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 1024
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 1,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 1024
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 8,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 1024
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 1,
-                "warp_tile_m": 2,
-                "warp_tile_n": 4,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 1024
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 1,
-                "warp_tile_m": 1,
-                "warp_tile_n": 2,
-                "k_slices": 4,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 1,
-                "warp_tile_m": 2,
-                "warp_tile_n": 8,
-                "k_slices": 1,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 2,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 1,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 1024
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 1,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 1024
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 1024
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 2,
-                "warp_tile_m": 3,
-                "warp_tile_n": 3,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 1024
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 8,
-                "warps_n": 1,
-                "warp_tile_m": 1,
-                "warp_tile_n": 6,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
                 "C": "col_major"
             },
             "config": {
@@ -1006,118 +434,8 @@
                 "warps_n": 1,
                 "warp_tile_m": 2,
                 "warp_tile_n": 8,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
                 "k_slices": 4,
                 "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 8192,
-                "K": 1024
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 1,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 2048,
-                "K": 64
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 1,
-                "warp_tile_m": 3,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 2048,
-                "K": 64
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 2048,
-                "K": 64
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 4,
-                "warp_tile_n": 1,
-                "k_slices": 2,
-                "single_buffer": 1,
                 "swizzle": 4,
                 "bits": 256
             }
@@ -1125,299 +443,123 @@
         {
             "range": {
                 "M": 4096,
-                "N": 2048,
-                "K": 64
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 1,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 2048,
-                "K": 64
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 2,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 2048,
-                "K": 64
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 2,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 2048,
-                "K": 64
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 2,
-                "warp_tile_m": 1,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 2048,
-                "K": 64
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 1,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
                 "N": 4096,
-                "K": 128
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 8,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 4096,
-                "K": 128
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 4096,
-                "K": 128
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 2,
-                "warp_tile_m": 1,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 4096,
-                "K": 128
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 1,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 2,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 4096,
-                "K": 128
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 4096,
-                "K": 128
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 4096,
-                "K": 128
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 2,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 8192,
-                "N": 4096,
-                "K": 128
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 1,
-                "warp_tile_m": 8,
-                "warp_tile_n": 1,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 16384,
                 "K": 4096
             },
             "layout": {
+                "A": "col_major",
+                "B": "row_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 2,
+                "warps_n": 1,
+                "warp_tile_m": 3,
+                "warp_tile_n": 7,
+                "k_slices": 1,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 4096,
+                "N": 4096,
+                "K": 4096
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "row_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 2,
+                "warps_n": 1,
+                "warp_tile_m": 3,
+                "warp_tile_n": 7,
+                "k_slices": 1,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 4096,
+                "N": 4096,
+                "K": 4096
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "col_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 8,
+                "warps_n": 1,
+                "warp_tile_m": 2,
+                "warp_tile_n": 8,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 4096,
+                "N": 4096,
+                "K": 4096
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "col_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 8,
+                "warps_n": 1,
+                "warp_tile_m": 2,
+                "warp_tile_n": 8,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 8192,
+                "N": 8192,
+                "K": 8192
+            },
+            "layout": {
                 "A": "row_major",
                 "B": "row_major",
                 "C": "row_major"
+            },
+            "config": {
+                "warps_m": 8,
+                "warps_n": 2,
+                "warp_tile_m": 2,
+                "warp_tile_n": 8,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 8192,
+                "N": 8192,
+                "K": 8192
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "row_major",
+                "C": "col_major"
             },
             "config": {
                 "warps_m": 8,
@@ -1432,31 +574,9 @@
         },
         {
             "range": {
-                "M": 4096,
-                "N": 16384,
-                "K": 4096
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 2,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 16384,
-                "K": 4096
+                "M": 8192,
+                "N": 8192,
+                "K": 8192
             },
             "layout": {
                 "A": "row_major",
@@ -1471,14 +591,14 @@
                 "k_slices": 4,
                 "single_buffer": 1,
                 "swizzle": 4,
-                "bits": 128
+                "bits": 256
             }
         },
         {
             "range": {
-                "M": 4096,
-                "N": 16384,
-                "K": 4096
+                "M": 8192,
+                "N": 8192,
+                "K": 8192
             },
             "layout": {
                 "A": "row_major",
@@ -1486,340 +606,142 @@
                 "C": "col_major"
             },
             "config": {
-                "warps_m": 2,
-                "warps_n": 2,
+                "warps_m": 4,
+                "warps_n": 4,
                 "warp_tile_m": 4,
                 "warp_tile_n": 3,
                 "k_slices": 4,
                 "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 16384,
-                "K": 4096
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 16384,
-                "K": 4096
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
                 "swizzle": 4,
-                "bits": 128
+                "bits": 256
             }
         },
         {
             "range": {
-                "M": 4096,
-                "N": 16384,
-                "K": 4096
+                "M": 8192,
+                "N": 8192,
+                "K": 8192
             },
             "layout": {
                 "A": "col_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 16384,
-                "K": 4096
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 2,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 16384
-            },
-            "layout": {
-                "A": "row_major",
                 "B": "row_major",
                 "C": "row_major"
             },
             "config": {
                 "warps_m": 1,
-                "warps_n": 8,
-                "warp_tile_m": 6,
-                "warp_tile_n": 2,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 16384
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 8,
-                "warp_tile_m": 6,
-                "warp_tile_n": 2,
-                "k_slices": 2,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 16384
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 8,
                 "warps_n": 2,
-                "warp_tile_m": 1,
-                "warp_tile_n": 3,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 16384
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 8,
-                "warps_n": 2,
-                "warp_tile_m": 2,
-                "warp_tile_n": 6,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 16384
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 16384
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 16384
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 4096,
-                "N": 4096,
-                "K": 16384
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 5120,
-                "K": 5120
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 8,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 5120,
-                "K": 5120
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 8,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 2048,
-                "N": 5120,
-                "K": 5120
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 4,
+                "warp_tile_m": 5,
                 "warp_tile_n": 4,
+                "k_slices": 1,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 8192,
+                "N": 8192,
+                "K": 8192
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "row_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 2,
+                "warp_tile_m": 5,
+                "warp_tile_n": 4,
+                "k_slices": 1,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 8192,
+                "N": 8192,
+                "K": 8192
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "col_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 8,
+                "warps_n": 2,
+                "warp_tile_m": 2,
+                "warp_tile_n": 7,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 8192,
+                "N": 8192,
+                "K": 8192
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "col_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 8,
+                "warps_n": 1,
+                "warp_tile_m": 2,
+                "warp_tile_n": 7,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 4,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 16384,
+                "N": 17408,
+                "K": 5120
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "row_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 4,
+                "warps_n": 4,
+                "warp_tile_m": 4,
+                "warp_tile_n": 3,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 16384,
+                "N": 17408,
+                "K": 5120
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "row_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 8,
+                "warps_n": 1,
+                "warp_tile_m": 3,
+                "warp_tile_n": 5,
                 "k_slices": 4,
                 "single_buffer": 1,
                 "swizzle": 8,
@@ -1828,8 +750,30 @@
         },
         {
             "range": {
-                "M": 2048,
-                "N": 5120,
+                "M": 16384,
+                "N": 17408,
+                "K": 5120
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "col_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 4,
+                "warps_n": 4,
+                "warp_tile_m": 4,
+                "warp_tile_n": 3,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 16384,
+                "N": 17408,
                 "K": 5120
             },
             "layout": {
@@ -1838,20 +782,20 @@
                 "C": "col_major"
             },
             "config": {
-                "warps_m": 2,
+                "warps_m": 4,
                 "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
+                "warp_tile_m": 4,
+                "warp_tile_n": 3,
                 "k_slices": 4,
                 "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
+                "swizzle": 4,
+                "bits": 128
             }
         },
         {
             "range": {
-                "M": 2048,
-                "N": 5120,
+                "M": 16384,
+                "N": 17408,
                 "K": 5120
             },
             "layout": {
@@ -1860,20 +804,20 @@
                 "C": "row_major"
             },
             "config": {
-                "warps_m": 2,
+                "warps_m": 1,
                 "warps_n": 4,
                 "warp_tile_m": 8,
                 "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
+                "k_slices": 2,
+                "single_buffer": 1,
                 "swizzle": 8,
                 "bits": 128
             }
         },
         {
             "range": {
-                "M": 2048,
-                "N": 5120,
+                "M": 16384,
+                "N": 17408,
                 "K": 5120
             },
             "layout": {
@@ -1882,20 +826,20 @@
                 "C": "col_major"
             },
             "config": {
-                "warps_m": 8,
-                "warps_n": 2,
-                "warp_tile_m": 2,
-                "warp_tile_n": 8,
+                "warps_m": 1,
+                "warps_n": 4,
+                "warp_tile_m": 8,
+                "warp_tile_n": 2,
                 "k_slices": 2,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 256
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
             }
         },
         {
             "range": {
-                "M": 2048,
-                "N": 5120,
+                "M": 16384,
+                "N": 17408,
                 "K": 5120
             },
             "layout": {
@@ -1904,11 +848,11 @@
                 "C": "row_major"
             },
             "config": {
-                "warps_m": 2,
-                "warps_n": 8,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 2,
+                "warps_m": 8,
+                "warps_n": 2,
+                "warp_tile_m": 2,
+                "warp_tile_n": 7,
+                "k_slices": 4,
                 "single_buffer": 1,
                 "swizzle": 4,
                 "bits": 128
@@ -1916,8 +860,8 @@
         },
         {
             "range": {
-                "M": 2048,
-                "N": 5120,
+                "M": 16384,
+                "N": 17408,
                 "K": 5120
             },
             "layout": {
@@ -1929,8 +873,8 @@
                 "warps_m": 8,
                 "warps_n": 1,
                 "warp_tile_m": 2,
-                "warp_tile_n": 8,
-                "k_slices": 4,
+                "warp_tile_n": 7,
+                "k_slices": 2,
                 "single_buffer": 1,
                 "swizzle": 4,
                 "bits": 128
@@ -1938,9 +882,9 @@
         },
         {
             "range": {
-                "M": 4096,
-                "N": 5120,
-                "K": 5120
+                "M": 6144,
+                "N": 5376,
+                "K": 21504
             },
             "layout": {
                 "A": "row_major",
@@ -1950,19 +894,19 @@
             "config": {
                 "warps_m": 1,
                 "warps_n": 8,
-                "warp_tile_m": 8,
+                "warp_tile_m": 6,
                 "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
+                "k_slices": 2,
+                "single_buffer": 1,
                 "swizzle": 8,
                 "bits": 128
             }
         },
         {
             "range": {
-                "M": 4096,
-                "N": 5120,
-                "K": 5120
+                "M": 6144,
+                "N": 5376,
+                "K": 21504
             },
             "layout": {
                 "A": "row_major",
@@ -1970,21 +914,21 @@
                 "C": "col_major"
             },
             "config": {
-                "warps_m": 1,
-                "warps_n": 8,
-                "warp_tile_m": 8,
+                "warps_m": 2,
+                "warps_n": 4,
+                "warp_tile_m": 7,
                 "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
+                "k_slices": 2,
+                "single_buffer": 1,
                 "swizzle": 8,
                 "bits": 128
             }
         },
         {
             "range": {
-                "M": 4096,
-                "N": 5120,
-                "K": 5120
+                "M": 6144,
+                "N": 5376,
+                "K": 21504
             },
             "layout": {
                 "A": "row_major",
@@ -1992,21 +936,21 @@
                 "C": "row_major"
             },
             "config": {
-                "warps_m": 2,
+                "warps_m": 4,
                 "warps_n": 4,
-                "warp_tile_m": 4,
+                "warp_tile_m": 3,
                 "warp_tile_n": 4,
                 "k_slices": 4,
                 "single_buffer": 1,
-                "swizzle": 4,
+                "swizzle": 8,
                 "bits": 256
             }
         },
         {
             "range": {
-                "M": 4096,
-                "N": 5120,
-                "K": 5120
+                "M": 6144,
+                "N": 5376,
+                "K": 21504
             },
             "layout": {
                 "A": "row_major",
@@ -2015,23 +959,111 @@
             },
             "config": {
                 "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 4,
+                "warps_n": 4,
+                "warp_tile_m": 3,
                 "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 256
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
             }
         },
         {
             "range": {
-                "M": 4096,
-                "N": 5120,
-                "K": 5120
+                "M": 6144,
+                "N": 5376,
+                "K": 21504
             },
             "layout": {
                 "A": "col_major",
+                "B": "row_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 4,
+                "warp_tile_m": 8,
+                "warp_tile_n": 2,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 6144,
+                "N": 5376,
+                "K": 21504
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "row_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 4,
+                "warp_tile_m": 8,
+                "warp_tile_n": 2,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 6144,
+                "N": 5376,
+                "K": 21504
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "col_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 4,
+                "warps_n": 2,
+                "warp_tile_m": 4,
+                "warp_tile_n": 3,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 6144,
+                "N": 5376,
+                "K": 21504
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "col_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 4,
+                "warps_n": 2,
+                "warp_tile_m": 4,
+                "warp_tile_n": 3,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 128
+            }
+        },
+        {
+            "range": {
+                "M": 3072,
+                "N": 7168,
+                "K": 2560
+            },
+            "layout": {
+                "A": "row_major",
                 "B": "row_major",
                 "C": "row_major"
             },
@@ -2040,6 +1072,28 @@
                 "warps_n": 2,
                 "warp_tile_m": 6,
                 "warp_tile_n": 3,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 3072,
+                "N": 7168,
+                "K": 2560
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "row_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 2,
+                "warps_n": 4,
+                "warp_tile_m": 8,
+                "warp_tile_n": 2,
                 "k_slices": 1,
                 "single_buffer": 1,
                 "swizzle": 8,
@@ -2048,9 +1102,75 @@
         },
         {
             "range": {
-                "M": 4096,
-                "N": 5120,
-                "K": 5120
+                "M": 3072,
+                "N": 7168,
+                "K": 2560
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "col_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 4,
+                "warp_tile_m": 6,
+                "warp_tile_n": 2,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 3072,
+                "N": 7168,
+                "K": 2560
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "col_major",
+                "C": "col_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 4,
+                "warp_tile_m": 6,
+                "warp_tile_n": 2,
+                "k_slices": 4,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 3072,
+                "N": 7168,
+                "K": 2560
+            },
+            "layout": {
+                "A": "col_major",
+                "B": "row_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 1,
+                "warps_n": 4,
+                "warp_tile_m": 8,
+                "warp_tile_n": 2,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 3072,
+                "N": 7168,
+                "K": 2560
             },
             "layout": {
                 "A": "col_major",
@@ -2058,21 +1178,21 @@
                 "C": "col_major"
             },
             "config": {
-                "warps_m": 8,
-                "warps_n": 2,
-                "warp_tile_m": 2,
-                "warp_tile_n": 8,
+                "warps_m": 4,
+                "warps_n": 1,
+                "warp_tile_m": 3,
+                "warp_tile_n": 5,
                 "k_slices": 2,
-                "single_buffer": 0,
-                "swizzle": 8,
+                "single_buffer": 1,
+                "swizzle": 4,
                 "bits": 128
             }
         },
         {
             "range": {
-                "M": 4096,
-                "N": 5120,
-                "K": 5120
+                "M": 3072,
+                "N": 7168,
+                "K": 2560
             },
             "layout": {
                 "A": "col_major",
@@ -2083,8 +1203,8 @@
                 "warps_m": 8,
                 "warps_n": 1,
                 "warp_tile_m": 2,
-                "warp_tile_n": 6,
-                "k_slices": 2,
+                "warp_tile_n": 8,
+                "k_slices": 4,
                 "single_buffer": 1,
                 "swizzle": 8,
                 "bits": 128
@@ -2092,9 +1212,9 @@
         },
         {
             "range": {
-                "M": 4096,
-                "N": 5120,
-                "K": 5120
+                "M": 3072,
+                "N": 7168,
+                "K": 2560
             },
             "layout": {
                 "A": "col_major",
@@ -2102,77 +1222,11 @@
                 "C": "col_major"
             },
             "config": {
-                "warps_m": 4,
+                "warps_m": 8,
                 "warps_n": 1,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 32768,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 4,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 32768,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
                 "warp_tile_m": 2,
-                "warp_tile_n": 8,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 32768,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 4,
+                "warp_tile_n": 7,
+                "k_slices": 2,
                 "single_buffer": 1,
                 "swizzle": 4,
                 "bits": 256
@@ -2180,119 +1234,9 @@
         },
         {
             "range": {
-                "M": 32768,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 6,
-                "warp_tile_n": 2,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 32768,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 8,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 32768,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "row_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 1,
-                "warps_n": 4,
-                "warp_tile_m": 8,
-                "warp_tile_n": 2,
-                "k_slices": 1,
-                "single_buffer": 0,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 32768,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 256
-            }
-        },
-        {
-            "range": {
-                "M": 32768,
-                "N": 4096,
-                "K": 4096
-            },
-            "layout": {
-                "A": "col_major",
-                "B": "col_major",
-                "C": "col_major"
-            },
-            "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 4,
-                "warp_tile_n": 3,
-                "k_slices": 2,
-                "single_buffer": 0,
-                "swizzle": 4,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 65536,
+                "M": 512,
                 "N": 2048,
-                "K": 2048
+                "K": 4096
             },
             "layout": {
                 "A": "row_major",
@@ -2301,20 +1245,20 @@
             },
             "config": {
                 "warps_m": 1,
-                "warps_n": 8,
-                "warp_tile_m": 6,
+                "warps_n": 4,
+                "warp_tile_m": 7,
                 "warp_tile_n": 2,
                 "k_slices": 2,
                 "single_buffer": 1,
                 "swizzle": 8,
-                "bits": 128
+                "bits": 256
             }
         },
         {
             "range": {
-                "M": 65536,
+                "M": 512,
                 "N": 2048,
-                "K": 2048
+                "K": 4096
             },
             "layout": {
                 "A": "row_major",
@@ -2322,32 +1266,32 @@
                 "C": "col_major"
             },
             "config": {
-                "warps_m": 4,
-                "warps_n": 2,
+                "warps_m": 1,
+                "warps_n": 4,
+                "warp_tile_m": 7,
+                "warp_tile_n": 2,
+                "k_slices": 2,
+                "single_buffer": 1,
+                "swizzle": 8,
+                "bits": 256
+            }
+        },
+        {
+            "range": {
+                "M": 512,
+                "N": 2048,
+                "K": 4096
+            },
+            "layout": {
+                "A": "row_major",
+                "B": "col_major",
+                "C": "row_major"
+            },
+            "config": {
+                "warps_m": 8,
+                "warps_n": 1,
                 "warp_tile_m": 2,
-                "warp_tile_n": 8,
-                "k_slices": 4,
-                "single_buffer": 1,
-                "swizzle": 8,
-                "bits": 128
-            }
-        },
-        {
-            "range": {
-                "M": 65536,
-                "N": 2048,
-                "K": 2048
-            },
-            "layout": {
-                "A": "row_major",
-                "B": "col_major",
-                "C": "row_major"
-            },
-            "config": {
-                "warps_m": 2,
-                "warps_n": 2,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
+                "warp_tile_n": 7,
                 "k_slices": 4,
                 "single_buffer": 1,
                 "swizzle": 4,
@@ -2356,9 +1300,9 @@
         },
         {
             "range": {
-                "M": 65536,
+                "M": 512,
                 "N": 2048,
-                "K": 2048
+                "K": 4096
             },
             "layout": {
                 "A": "row_major",
@@ -2366,21 +1310,21 @@
                 "C": "col_major"
             },
             "config": {
-                "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 3,
-                "warp_tile_n": 6,
+                "warps_m": 8,
+                "warps_n": 1,
+                "warp_tile_m": 2,
+                "warp_tile_n": 7,
                 "k_slices": 4,
                 "single_buffer": 1,
                 "swizzle": 8,
-                "bits": 128
+                "bits": 256
             }
         },
         {
             "range": {
-                "M": 65536,
+                "M": 512,
                 "N": 2048,
-                "K": 2048
+                "K": 4096
             },
             "layout": {
                 "A": "col_major",
@@ -2388,10 +1332,10 @@
                 "C": "row_major"
             },
             "config": {
-                "warps_m": 4,
+                "warps_m": 1,
                 "warps_n": 2,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
+                "warp_tile_m": 4,
+                "warp_tile_n": 2,
                 "k_slices": 2,
                 "single_buffer": 1,
                 "swizzle": 8,
@@ -2400,9 +1344,9 @@
         },
         {
             "range": {
-                "M": 65536,
+                "M": 512,
                 "N": 2048,
-                "K": 2048
+                "K": 4096
             },
             "layout": {
                 "A": "col_major",
@@ -2410,10 +1354,10 @@
                 "C": "col_major"
             },
             "config": {
-                "warps_m": 4,
+                "warps_m": 1,
                 "warps_n": 2,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
+                "warp_tile_m": 4,
+                "warp_tile_n": 2,
                 "k_slices": 2,
                 "single_buffer": 1,
                 "swizzle": 8,
@@ -2422,9 +1366,9 @@
         },
         {
             "range": {
-                "M": 65536,
+                "M": 512,
                 "N": 2048,
-                "K": 2048
+                "K": 4096
             },
             "layout": {
                 "A": "col_major",
@@ -2432,10 +1376,10 @@
                 "C": "row_major"
             },
             "config": {
-                "warps_m": 4,
-                "warps_n": 4,
-                "warp_tile_m": 3,
-                "warp_tile_n": 4,
+                "warps_m": 8,
+                "warps_n": 1,
+                "warp_tile_m": 2,
+                "warp_tile_n": 7,
                 "k_slices": 4,
                 "single_buffer": 1,
                 "swizzle": 4,
@@ -2444,9 +1388,9 @@
         },
         {
             "range": {
-                "M": 65536,
+                "M": 512,
                 "N": 2048,
-                "K": 2048
+                "K": 4096
             },
             "layout": {
                 "A": "col_major",
@@ -2454,12 +1398,12 @@
                 "C": "col_major"
             },
             "config": {
-                "warps_m": 4,
-                "warps_n": 2,
-                "warp_tile_m": 4,
-                "warp_tile_n": 4,
-                "k_slices": 2,
-                "single_buffer": 0,
+                "warps_m": 8,
+                "warps_n": 1,
+                "warp_tile_m": 2,
+                "warp_tile_n": 7,
+                "k_slices": 4,
+                "single_buffer": 1,
                 "swizzle": 4,
                 "bits": 128
             }
